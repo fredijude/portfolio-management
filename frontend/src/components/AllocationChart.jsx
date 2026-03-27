@@ -55,6 +55,7 @@ export function SectorPieChart({ data, chartKey = 'sector', selectedSlice, onSli
           outerRadius={100}
           innerRadius={55}
           paddingAngle={2}
+          isAnimationActive={false}
           style={{ cursor: 'pointer' }}
           label={(props) => {
             const name = (props[chartKey] || '').split('/')[0];

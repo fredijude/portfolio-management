@@ -16,12 +16,23 @@ import { useSSE } from '../hooks/useSSE';
 
 // Gold ETFs — treated as their own top-level asset class
 const GOLD_SYMBOLS = new Set(['GOLDBEES', 'GOLDIETF', 'SGBMAR25', 'SGBJUN24']);
+// International / US ETFs — separate asset class
+const INTL_SYMBOLS = new Set(['MON100', 'MAFANG', 'NASDAQ100']);
+
+// Normalise sector names — merge ETF variants with their parent sector
+const normSector = (s) => {
+  if (!s) return 'Other';
+  if (s === 'IT ETF') return 'IT';
+  if (s === 'Pharma ETF') return 'Pharma';
+  return s;
+};
 
 // Map a holding to a top-level asset-class bucket
 function getAssetClass(h) {
+  if (INTL_SYMBOLS.has(h.symbol) || (h.sector || '').toLowerCase().includes('intl')) return 'International';
   if (GOLD_SYMBOLS.has(h.symbol) || (h.sector || '').toLowerCase().includes('gold')) return 'Gold';
   if (h.asset_type === 'MF') return 'Mutual Fund';
-  return 'Equity';            // Stock + ETF (non-gold)
+  return 'Equity';            // Stock + ETF (non-gold, non-intl)
 }
 
 export default function Dashboard() {
@@ -135,7 +146,7 @@ export default function Dashboard() {
     const total = base.reduce((s, h) => s + h.current_value, 0) || 1;
     const sectorMap = {};
     for (const h of base) {
-      const s = h.sector || 'Other';
+      const s = normSector(h.sector || 'Other');
       if (!sectorMap[s]) sectorMap[s] = { sector: s, invested: 0, current: 0, pnl: 0 };
       sectorMap[s].invested += h.invested_value;
       sectorMap[s].current  += h.current_value;

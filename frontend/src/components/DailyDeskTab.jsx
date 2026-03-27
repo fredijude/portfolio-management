@@ -490,23 +490,31 @@ export default function DailyDeskTab({
 
   const sorted = useMemo(() => {
     const rows = [...filtered];
+    const dir = sortConfig.direction === 'asc' ? 1 : -1;
     rows.sort((a, b) => {
       let av, bv;
       if (PERIODS.includes(sortConfig.key)) {
-        av = a.returns[sortConfig.key] ?? -Infinity;
-        bv = b.returns[sortConfig.key] ?? -Infinity;
+        av = a.returns[sortConfig.key] ?? null;
+        bv = b.returns[sortConfig.key] ?? null;
       } else if (sortConfig.key === 'confidence') {
-        av = a.sugg?.confidence ?? -1;
-        bv = b.sugg?.confidence ?? -1;
+        av = a.sugg?.confidence ?? null;
+        bv = b.sugg?.confidence ?? null;
       } else if (sortConfig.key === 'action') {
         const order = { BUY: 0, SELL: 1, HOLD: 2 };
         av = order[a.sugg?.action ?? 'HOLD'] ?? 2;
         bv = order[b.sugg?.action ?? 'HOLD'] ?? 2;
       } else {
-        av = a[sortConfig.key] ?? (sortConfig.direction === 'asc' ? Infinity : -Infinity);
-        bv = b[sortConfig.key] ?? (sortConfig.direction === 'asc' ? Infinity : -Infinity);
+        av = a[sortConfig.key] ?? null;
+        bv = b[sortConfig.key] ?? null;
       }
-      return sortConfig.direction === 'asc' ? av - bv : bv - av;
+      // Push nulls to the end regardless of sort direction
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      // String columns (symbol, asset_type, etc.)
+      if (typeof av === 'string') return dir * av.localeCompare(bv);
+      // Numeric columns
+      return dir * (av - bv);
     });
     return rows;
   }, [filtered, sortConfig]);

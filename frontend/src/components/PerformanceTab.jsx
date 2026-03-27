@@ -7,7 +7,7 @@ import {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const GOLD_SYMBOLS = new Set(['GOLDBEES', 'GOLDIETF', 'SGBMAR25', 'SGBJUN24']);
-const TARGET = { Equity: 50, MF: 40, Gold: 10 };
+const TARGET = { Equity: 40, MF: 30, Gold: 10, International: 20 };
 const BUCKETS = [
   { label: '<−20%',     min: -Infinity, max: -20,       positive: false },
   { label: '−20→−10%', min: -20,       max: -10,       positive: false },
@@ -26,6 +26,16 @@ const PERIODS = [
 ];
 const HURDLE = 12;          // minimum annual return target (%)
 const NIFTY_KEY = '^NSEI';  // primary benchmark key in the backend response
+
+// Selectable benchmark options (keys must match backend _BENCHMARKS dict)
+const BENCHMARKS = [
+  { key: '^NSEI',    label: 'Nifty 50',     color: '#6366f1' },
+  { key: '^CNX100',  label: 'Nifty 100',    color: '#8b5cf6' },
+  { key: '^NSMIDCP', label: 'Midcap 50',    color: '#06b6d4' },
+  { key: '^CNXSC',   label: 'Smallcap',     color: '#f43f5e' },
+  { key: '^BSESN',   label: 'Sensex',       color: '#f97316' },
+  { key: '^NSEBANK', label: 'Bank Nifty',   color: '#a78bfa' },
+];
 
 // Annualise a period return to a 1Y equivalent for hurdle comparison
 function annualise(ret, key) {
@@ -225,7 +235,8 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
   const [sortKey,      setSortKey]      = useState('net_change_pct');
   const [sortDir,      setSortDir]      = useState('desc');
   const [expandedRow,  setExpandedRow]  = useState(null);
-  const [goalYear,     setGoalYear]     = useState(15);   // projection horizon in years
+  const [goalYear,        setGoalYear]        = useState(15);   // projection horizon in years
+  const [selectedBenchmark, setSelectedBenchmark] = useState(NIFTY_KEY);
 
   // mprMap: symbol → { returns, w52_high, w52_low, range_position, … }
   const mprMap = useMemo(
@@ -253,13 +264,13 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     else { setSortKey(key); setSortDir('desc'); }
   };
 
-  // ── Global analytics (always computed from ALL holdings — scorecard anchor) ──
+  // ── Analytics — computed directly from filtered holdings prop ────────────────
   const m = useMemo(() => {
     if (!holdings.length) return null;
-    const totalInvested = summary?.total_invested ?? holdings.reduce((s, h) => s + h.invested_value, 0);
-    const totalCurrent  = summary?.total_current  ?? holdings.reduce((s, h) => s + h.current_value,  0);
-    const totalPnl      = summary?.total_pnl      ?? (totalCurrent - totalInvested);
-    const totalPnlPct   = summary?.total_pnl_pct  ?? (totalInvested ? totalPnl / totalInvested * 100 : 0);
+    const totalInvested = holdings.reduce((s, h) => s + h.invested_value, 0);
+    const totalCurrent  = holdings.reduce((s, h) => s + h.current_value,  0);
+    const totalPnl      = totalCurrent - totalInvested;
+    const totalPnlPct   = totalInvested ? totalPnl / totalInvested * 100 : 0;
     const todayPnl = holdings.reduce((s, h) => {
       const dp = h.daily_change_pct || 0;
       return s + h.current_value * dp / (100 + dp);
@@ -326,18 +337,21 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     return { bestAllTime, worstAllTime, todayBest, todayWorst, sectorRows, distribution, topByWeight, portMpr };
   }, [holdings, mprMap]);
 
-  // ── Nifty 50 returns shortcut ─────────────────────────────────────────────
-  const niftyReturns = benchmark?.[NIFTY_KEY]?.returns || {};
+  // ── Benchmark returns (selectedBenchmark drives chart; Nifty 50 drives signals) ──
+  const niftyReturns  = benchmark?.[NIFTY_KEY]?.returns || {};
+  const benchReturns  = benchmark?.[selectedBenchmark]?.returns || {};
+  const benchMeta     = BENCHMARKS.find(b => b.key === selectedBenchmark) ?? BENCHMARKS[0];
+  const benchLabel    = benchMeta.label;
+  const benchColor    = benchMeta.color;
 
-  // ── Corpus Projection (uses full-portfolio current value + 1Y CAGR) ────────
+  // ── Corpus Projection — historic + projected (uses full-portfolio corpus) ────
   const projection = useMemo(() => {
     const corpusBase = allHoldings.length
-      ? summary?.total_current ?? allHoldings.reduce((s, h) => s + h.current_value, 0)
+      ? (summary?.total_current ?? allHoldings.reduce((s, h) => s + h.current_value, 0))
       : (summary?.total_current ?? 0);
     if (!corpusBase || corpusBase <= 0) return null;
 
-    // Use the holdings-weighted 1Y return from multiPeriodReturns as the CAGR estimate
-    // Fall back to overall P&L % if MPR not yet loaded
+    // 1Y CAGR estimate from weighted portfolio returns (fall back to all-time P&L %)
     let cagr = m?.portMprGlobal?.['1y'];
     if (cagr == null) {
       const inv = summary?.total_invested ?? allHoldings.reduce((s, h) => s + h.invested_value, 0);
@@ -345,28 +359,58 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     }
 
     const hurdleCagr = HURDLE; // 12%
-    const niftyCagr  = niftyReturns?.['1y'] ?? null;
+    const portMpr    = m?.portMprGlobal || {};
+    const L = v => parseFloat((v / 1e5).toFixed(2));
 
-    const rows = Array.from({ length: goalYear }, (_, i) => {
+    // ── Historical section: work backwards from today's corpus ──────────────
+    // "If the portfolio returned X% over the period, it was worth C/(1+r) at the start"
+    const histPoints = [
+      { key: '1y',  label: '−1Y',  frac: 1    },
+      { key: '6m',  label: '−6M',  frac: 0.5  },
+      { key: '3m',  label: '−3M',  frac: 0.25 },
+    ];
+    const histRows = histPoints.map(({ key, label, frac }) => ({
+      label,
+      isHistoric: true,
+      // portfolio value at that point (rebase from corpus)
+      portfolioHist: portMpr[key] != null ? L(corpusBase / (1 + portMpr[key] / 100)) : null,
+      // benchmark rebased to same corpus (shows relative performance)
+      benchHist: benchReturns[key] != null ? L(corpusBase / (1 + benchReturns[key] / 100)) : null,
+      // where the 12%-hurdle line was at that point
+      hurdle: L(corpusBase / Math.pow(1 + hurdleCagr / 100, frac)),
+    }));
+
+    // ── "Today" — junction point (both historic and projected lines meet here) ──
+    const todayRow = {
+      label: 'Today',
+      isHistoric: false,
+      year: 0,
+      portfolioHist: L(corpusBase),
+      portfolioProj: L(corpusBase),
+      benchHist:     L(corpusBase),  // benchmark rebased to today
+      hurdle:        L(corpusBase),
+    };
+
+    // ── Future section: compound forward ────────────────────────────────────
+    const futureRows = Array.from({ length: goalYear }, (_, i) => {
       const yr = i + 1;
       return {
-        year:    yr,
-        label:   `Y${yr}`,
-        portfolio: parseFloat((corpusBase * Math.pow(1 + (cagr ?? 0) / 100, yr) / 1e5).toFixed(2)),
-        hurdle:    parseFloat((corpusBase * Math.pow(1 + hurdleCagr / 100, yr) / 1e5).toFixed(2)),
-        nifty:     niftyCagr != null
-          ? parseFloat((corpusBase * Math.pow(1 + niftyCagr / 100, yr) / 1e5).toFixed(2))
-          : null,
+        label: `Y${yr}`,
+        year: yr,
+        isHistoric: false,
+        portfolioProj: cagr != null ? L(corpusBase * Math.pow(1 + cagr / 100, yr)) : null,
+        hurdle:        L(corpusBase * Math.pow(1 + hurdleCagr / 100, yr)),
       };
     });
 
-    const finalPortfolio = rows[rows.length - 1]?.portfolio * 1e5;
-    const finalHurdle    = rows[rows.length - 1]?.hurdle    * 1e5;
+    const rows = [...histRows, todayRow, ...futureRows];
+    const finalPortfolio = (rows[rows.length - 1]?.portfolioProj ?? 0) * 1e5;
+    const finalHurdle    = (rows[rows.length - 1]?.hurdle ?? 0) * 1e5;
     const onTrack        = cagr != null && cagr >= hurdleCagr;
     const gap            = cagr != null ? (cagr - hurdleCagr).toFixed(1) : null;
 
-    return { rows, cagr, corpusBase, finalPortfolio, finalHurdle, onTrack, gap, niftyCagr };
-  }, [allHoldings, summary, m, multiPeriodReturns, niftyReturns, goalYear]);
+    return { rows, cagr, corpusBase, finalPortfolio, finalHurdle, onTrack, gap };
+  }, [allHoldings, summary, m, benchReturns, goalYear]);
 
   // ── Per-holding signal engine ─────────────────────────────────────────────
   const signals = useMemo(() => {
@@ -445,7 +489,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
   return (
     <div className="space-y-5 pb-8">
 
-      {/* ── Scorecard (global — always reflects full portfolio) ─────────────── */}
+      {/* ── Scorecard — reacts to global filter (filtered holdings) ─────────── */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <MetricCard label="Invested" value={fmtInr(totalInvested)} sub={`${holdings.length} holdings`} icon="💼" />
         <MetricCard label="Current Value" value={fmtInr(totalCurrent)} sub="Mark-to-Market" valueClass="text-blue-400" icon="📈" />
@@ -460,43 +504,53 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
           sub="Portfolio weighted avg" valueClass={clr(globalReturn1y)} icon="📊" />
       </div>
 
-      {/* ── Asset Allocation vs Target (global — target model is portfolio-wide) */}
+      {/* ── Benchmark vs Hurdle ────────────────────────────────────────────── */}
       <div className="bg-slate-800 rounded-xl border border-slate-700 p-4">
-        <h3 className="text-slate-300 text-sm font-semibold mb-4">🎯 Asset Allocation vs Target</h3>
-        <div className="space-y-4">
-          <AllocationBar label="🏦 Equity (Stocks + Non-Gold ETFs)" actual={assetActual.Equity} target={TARGET.Equity} color="bg-blue-500" />
-          <AllocationBar label="📋 Mutual Funds" actual={assetActual.MF} target={TARGET.MF} color="bg-violet-500" />
-          <AllocationBar label="🥇 Gold (ETFs + SGBs)" actual={assetActual.Gold} target={TARGET.Gold} color="bg-amber-500" />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 className="text-slate-300 text-sm font-semibold">📊 Portfolio vs Benchmark vs 12% Hurdle</h3>
+            <p className="text-slate-500 text-[11px] mt-0.5">
+              12% p.a. is your minimum return hurdle · Alpha = Portfolio − {benchLabel}
+            </p>
+          </div>
+          {/* Benchmark selector pills */}
+          <div className="flex flex-wrap gap-1.5 shrink-0">
+            {BENCHMARKS.map(b => {
+              const isAvail = benchmark?.[b.key] != null;
+              return (
+                <button key={b.key} onClick={() => { setSelectedBenchmark(b.key); }}
+                  disabled={!isAvail}
+                  style={selectedBenchmark === b.key ? { borderColor: b.color, color: b.color, backgroundColor: b.color + '22' } : {}}
+                  className={`text-[10px] px-2.5 py-1 rounded-full border font-medium transition
+                    ${selectedBenchmark === b.key
+                      ? 'font-semibold'
+                      : isAvail
+                        ? 'border-slate-600 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                        : 'border-slate-700 text-slate-600 cursor-not-allowed opacity-50'}`}>
+                  {b.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <p className="mt-3 text-slate-500 text-[11px]">
-          Target model: Equity 50% · Mutual Funds 40% · Gold 10% · Bar marker (|) = target threshold
-        </p>
-      </div>
-
-      {/* ── Benchmark vs Hurdle (global, above filter bar) ─────────────────── */}
-      <div className="bg-slate-800 rounded-xl border border-slate-700 p-4">
-        <h3 className="text-slate-300 text-sm font-semibold mb-1">📊 Portfolio vs Benchmark vs 12% Hurdle</h3>
-        <p className="text-slate-500 text-[11px] mb-4">
-          Nifty 50 is your market benchmark · 12% p.a. is your minimum return hurdle · Alpha = Portfolio − Nifty
-        </p>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="text-slate-500 border-b border-slate-700">
                 <th className="text-left py-2 pr-4 font-medium">Period</th>
                 <th className="text-right py-2 px-3 font-medium">Your Portfolio</th>
-                <th className="text-right py-2 px-3 font-medium">Nifty 50</th>
+                <th className="text-right py-2 px-3 font-medium" style={{ color: benchColor }}>{benchLabel}</th>
                 <th className="text-right py-2 px-3 font-medium">12% Hurdle</th>
-                <th className="text-right py-2 px-3 font-medium">Alpha vs Nifty</th>
+                <th className="text-right py-2 px-3 font-medium">Alpha vs {benchLabel}</th>
                 <th className="text-right py-2 pl-3 font-medium">vs Hurdle</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-700/40">
               {PERIODS.map(({ key, label }) => {
-                const portRet  = m.portMprGlobal?.[key] ?? null;
-                const niftyRet = niftyReturns[key] ?? null;
+                const portRet   = m.portMprGlobal?.[key] ?? null;
+                const benchRet  = benchReturns[key] ?? null;
                 const hurdleRet = { '1m': HURDLE / 12, '3m': HURDLE / 4, '6m': HURDLE / 2, '1y': HURDLE }[key];
-                const alpha     = portRet != null && niftyRet != null ? portRet - niftyRet : null;
+                const alpha     = portRet != null && benchRet != null ? portRet - benchRet : null;
                 const vsHurdle  = portRet != null ? portRet - hurdleRet : null;
                 const alphaGood = alpha != null && alpha >= 0;
                 const hurdleOk  = vsHurdle != null && vsHurdle >= 0;
@@ -504,7 +558,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
                   <tr key={key} className="hover:bg-slate-700/20">
                     <td className="py-2.5 pr-4 font-semibold text-slate-200">{label}</td>
                     <td className={`py-2.5 px-3 text-right font-bold ${clr(portRet)}`}>{fmtPct(portRet)}</td>
-                    <td className={`py-2.5 px-3 text-right ${clr(niftyRet)}`}>{fmtPct(niftyRet)}</td>
+                    <td className={`py-2.5 px-3 text-right ${clr(benchRet)}`}>{fmtPct(benchRet)}</td>
                     <td className="py-2.5 px-3 text-right text-amber-400">{fmtPct(hurdleRet)}</td>
                     <td className="py-2.5 px-3 text-right">
                       {alpha == null ? <span className="text-slate-600">—</span> : (
@@ -532,25 +586,26 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         </div>
       </div>
 
-      {/* ── Corpus Projection + On-Track ─────────────────────────────────── */}
+      {/* ── Corpus Projection — Historic + Projected ─────────────────────── */}
       {projection && (() => {
         const fmtL = v => `₹${(v / 1e5).toFixed(1)}L`;
-        const pct  = v => v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
+        const todayIdx = projection.rows.findIndex(r => r.label === 'Today');
         return (
           <div className="bg-slate-800 rounded-xl border border-slate-700 p-5 space-y-4">
             {/* Header row */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-slate-200 font-semibold text-sm">🎯 Corpus Projection & Goal Tracker</h3>
+                <h3 className="text-slate-200 font-semibold text-sm">📈 Historic vs Projected Corpus</h3>
                 <p className="text-slate-500 text-[11px] mt-0.5">
-                  Starting corpus: <span className="text-slate-300">{fmtL(projection.corpusBase)}</span>
-                  {' '}· Current CAGR estimate:{' '}
+                  Corpus today: <span className="text-slate-300">{fmtL(projection.corpusBase)}</span>
+                  {' '}· 1Y CAGR estimate:{' '}
                   <span className={projection.cagr != null
                     ? projection.cagr >= HURDLE ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'
                     : 'text-slate-400'}>
                     {projection.cagr != null ? `${projection.cagr.toFixed(1)}%` : 'n/a'}
                   </span>
-                  {' '}· 12% hurdle
+                  {' '}· 12% hurdle · vs{' '}
+                  <span style={{ color: benchColor }}>{benchLabel}</span>
                 </p>
               </div>
 
@@ -585,44 +640,52 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
               </span>
             </div>
 
-            {/* Projection chart */}
-            <ResponsiveContainer width="100%" height={240}>
+            {/* Chart — solid lines = actual history, dashed = projection */}
+            <ResponsiveContainer width="100%" height={280}>
               <LineChart data={projection.rows} margin={{ top: 4, right: 16, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
                 <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 10 }} tickLine={false} />
                 <YAxis tick={{ fill: '#94a3b8', fontSize: 10 }} tickFormatter={v => `₹${v}L`} width={60} />
                 <Tooltip
-                  formatter={(v, name) => [`₹${v.toFixed(1)}L`, name]}
+                  formatter={(v, name) => v != null ? [`₹${v.toFixed(1)}L`, name] : [null, name]}
                   contentStyle={{ background: '#1e293b', border: '1px solid #475569', fontSize: 11 }}
                   labelStyle={{ color: '#94a3b8', fontSize: 11 }}
                 />
                 <Legend wrapperStyle={{ fontSize: 11, color: '#94a3b8' }} />
-                <ReferenceLine
-                  y={parseFloat((projection.corpusBase / 1e5).toFixed(2))}
-                  stroke="#475569" strokeDasharray="4 4"
-                  label={{ value: 'Today', fill: '#64748b', fontSize: 9, position: 'insideTopLeft' }}
-                />
-                <Line type="monotone" dataKey="portfolio" name="Your Portfolio" stroke="#10b981" strokeWidth={2.5} dot={false} />
-                <Line type="monotone" dataKey="hurdle"    name="12% Hurdle"     stroke="#f59e0b" strokeWidth={2} dot={false} strokeDasharray="6 3" />
-                {projection.niftyCagr != null && (
-                  <Line type="monotone" dataKey="nifty" name="Nifty 50" stroke="#6366f1" strokeWidth={2} dot={false} strokeDasharray="4 4" />
+                {/* "Today" vertical marker */}
+                {todayIdx >= 0 && (
+                  <ReferenceLine x="Today" stroke="#475569" strokeDasharray="4 4"
+                    label={{ value: '◀ Actual  Projected ▶', fill: '#64748b', fontSize: 9, position: 'top' }} />
                 )}
+                {/* Historical portfolio — solid green */}
+                <Line type="monotone" dataKey="portfolioHist" name="Portfolio (actual)"
+                  stroke="#10b981" strokeWidth={2.5} dot={false} connectNulls={false} />
+                {/* Projected portfolio — dashed green */}
+                <Line type="monotone" dataKey="portfolioProj" name="Portfolio (proj.)"
+                  stroke="#10b981" strokeWidth={2} dot={false} strokeDasharray="6 3" connectNulls={false} />
+                {/* Historical benchmark — solid colored, stops at Today */}
+                <Line type="monotone" dataKey="benchHist" name={benchLabel}
+                  stroke={benchColor} strokeWidth={2} dot={false} connectNulls={false} />
+                {/* 12% hurdle — dashed amber across the full span */}
+                <Line type="monotone" dataKey="hurdle" name="12% Hurdle"
+                  stroke="#f59e0b" strokeWidth={1.5} dot={false} strokeDasharray="5 4" connectNulls={false} />
               </LineChart>
             </ResponsiveContainer>
 
-            {/* Key milestone summary row */}
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
+            {/* Key milestone cards (future only) */}
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 pt-1">
               {projection.rows
-                .filter(r => [1, 3, 5, 10, goalYear].includes(r.year))
+                .filter(r => r.year != null && r.year > 0 && [1, 3, 5, 10, goalYear].includes(r.year))
                 .map(r => {
-                  const diff = r.portfolio - r.hurdle;
+                  const proj = r.portfolioProj ?? 0;
+                  const diff = proj - r.hurdle;
                   const good = diff >= 0;
                   return (
                     <div key={r.year} className={`rounded-lg border p-2.5 text-center
                       ${r.year === goalYear ? 'border-blue-600 bg-blue-900/20' : 'border-slate-700 bg-slate-800/50'}`}>
-                      <div className="text-[10px] text-slate-500 uppercase font-medium">Year {r.year}</div>
+                      <div className="text-[10px] text-slate-500 uppercase font-medium">Y{r.year}</div>
                       <div className={`text-sm font-bold mt-0.5 ${projection.onTrack ? 'text-emerald-400' : 'text-red-400'}`}>
-                        ₹{r.portfolio.toFixed(1)}L
+                        ₹{proj.toFixed(1)}L
                       </div>
                       <div className="text-[10px] text-slate-500 mt-0.5">
                         vs ₹{r.hurdle.toFixed(1)}L

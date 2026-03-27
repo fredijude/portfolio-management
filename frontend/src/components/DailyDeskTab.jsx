@@ -426,7 +426,6 @@ export default function DailyDeskTab({
 }) {
   const [search, setSearch]             = useState('');
   const [actionFilter, setActionFilter] = useState('ALL');
-  const [sectorFilter, setSectorFilter] = useState('ALL');
   const [sortConfig, setSortConfig]     = useState({ key: 'pct_from_high', direction: 'asc' });
   const [expandedId, setExpandedId]     = useState(null);
   const [view, setView]                 = useState('overview'); // 'overview' | 'returns'
@@ -467,15 +466,6 @@ export default function DailyDeskTab({
     return { ...partialH, signalData: computeSignal(partialH, returns, bmReturns) };
   }), [holdings, suggMap, mprMap, totalValue, bmReturns]);
 
-  // Normalise sector name: "IT ETF" → "IT", "Gold ETF" → "Gold", etc.
-  const normSector = (s) => (s || 'Other').replace(/\s+ETF$/i, '').trim();
-
-  // Derive unique sectors from enriched data (sorted alpha, ETF variants merged)
-  const allSectors = useMemo(() => {
-    const s = new Set(enriched.map(h => normSector(h.sector)));
-    return ['ALL', ...Array.from(s).sort()];
-  }, [enriched]);
-
   // Gold ETF detection helper
   const isGold = (h) => (h.sector || '').toLowerCase().includes('gold');
 
@@ -491,16 +481,12 @@ export default function DailyDeskTab({
         (r.sector || '').toLowerCase().includes(q));
     }
 
-    // Sector filter (normalised: "IT ETF" matches the "IT" chip)
-    if (sectorFilter !== 'ALL')
-      rows = rows.filter(r => normSector(r.sector) === sectorFilter);
-
     // Action filter
     if (actionFilter !== 'ALL')
       rows = rows.filter(r => (r.sugg?.action ?? 'HOLD') === actionFilter);
 
     return rows;
-  }, [enriched, search, sectorFilter, actionFilter]);
+  }, [enriched, search, actionFilter]);
 
   const sorted = useMemo(() => {
     const rows = [...filtered];
@@ -612,25 +598,6 @@ export default function DailyDeskTab({
           </button>
         )}
       </div>
-
-      {/* ── Sector filter row (dynamic chips from data) ── */}
-      {allSectors.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-slate-500 font-medium uppercase tracking-wider mr-1">Sector:</span>
-          {allSectors.map(sec => (
-            <button
-              key={sec}
-              onClick={() => setSectorFilter(sec)}
-              className={`text-[11px] px-2.5 py-1 rounded-full font-medium transition border
-                ${sectorFilter === sec
-                  ? 'bg-emerald-700/60 border-emerald-500 text-emerald-200'
-                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200'}`}
-            >
-              {sec === 'ALL' ? 'All Sectors' : sec}
-            </button>
-          ))}
-        </div>
-      )}
 
       {/* ── Legend (overview only) ── */}
       {view === 'overview' && (

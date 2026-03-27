@@ -14,6 +14,37 @@ import RebalanceModal from '../components/RebalanceModal';
 import { useSummary, useHoldings, useSectorMomentum, useMultiPeriodReturns, useBenchmark, useInvalidate } from '../hooks/usePortfolio';
 import { useSSE } from '../hooks/useSSE';
 
+// ── Target allocation model (must sum to 100) ────────────────────────────────
+// 40% Equity · 30% Mutual Funds · 10% Gold · 20% International
+const TARGET_ALLOC = { Equity: 40, 'Mutual Fund': 30, Gold: 10, International: 20 };
+
+// ── AllocationBar — used in Portfolio Lens section ───────────────────────────
+function AllocationBar({ label, actual, target, color }) {
+  const gap    = actual - target;
+  const status = Math.abs(gap) <= 2 ? 'text-emerald-400' : gap > 0 ? 'text-amber-400' : 'text-red-400';
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-[11px] flex-wrap gap-1">
+        <span className="text-slate-300 font-medium">{label}</span>
+        <div className="flex items-center gap-2">
+          <span className="text-slate-500">Target {target}%</span>
+          <span className={`font-semibold ${status}`}>Actual {actual.toFixed(1)}%</span>
+          <span className={`px-1.5 py-0.5 rounded font-medium text-[10px]
+            ${gap > 0 ? 'bg-amber-900/40 text-amber-400' : gap < -2 ? 'bg-red-900/40 text-red-400' : 'bg-emerald-900/40 text-emerald-400'}`}>
+            {gap > 0 ? '+' : ''}{gap.toFixed(1)}%
+          </span>
+        </div>
+      </div>
+      <div className="relative h-2 bg-slate-700 rounded-full overflow-hidden">
+        <div className="absolute top-0 bottom-0 w-px bg-white/30 z-10"
+          style={{ left: `${Math.min(target, 100)}%` }} />
+        <div className={`h-full rounded-full ${color}`}
+          style={{ width: `${Math.min(actual, 100)}%` }} />
+      </div>
+    </div>
+  );
+}
+
 // Gold ETFs — treated as their own top-level asset class
 const GOLD_SYMBOLS = new Set(['GOLDBEES', 'GOLDIETF', 'SGBMAR25', 'SGBJUN24']);
 // International / US ETFs — separate asset class
@@ -282,6 +313,26 @@ export default function Dashboard() {
               />
             </div>
           </div>
+
+          {/* ── Allocation vs Target (always full-portfolio view) ──────────── */}
+          {allLevel1Data.length > 0 && (() => {
+            const total = allLevel1Data.reduce((s, b) => s + b.current, 0) || 1;
+            const pct = (cls) => {
+              const b = allLevel1Data.find(b => b.asset_class === cls);
+              return b ? (b.current / total) * 100 : 0;
+            };
+            return (
+              <div className="mt-4 pt-4 border-t border-slate-700/60 space-y-3">
+                <p className="text-[10px] text-slate-500 uppercase tracking-wider font-medium">
+                  🎯 Allocation vs Target — 40% Equity · 30% MF · 10% Gold · 20% International
+                </p>
+                <AllocationBar label="🏦 Equity" actual={pct('Equity')} target={TARGET_ALLOC.Equity} color="bg-blue-500" />
+                <AllocationBar label="📋 Mutual Funds" actual={pct('Mutual Fund')} target={TARGET_ALLOC['Mutual Fund']} color="bg-violet-500" />
+                <AllocationBar label="🥇 Gold" actual={pct('Gold')} target={TARGET_ALLOC.Gold} color="bg-amber-500" />
+                <AllocationBar label="🌍 International" actual={pct('International')} target={TARGET_ALLOC.International} color="bg-cyan-500" />
+              </div>
+            );
+          })()}
         </div>
 
         {/* ── Main Tab Navigation ─────────────────────────────────────────── */}

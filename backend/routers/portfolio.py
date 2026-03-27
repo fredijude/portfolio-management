@@ -23,8 +23,12 @@ _BENCHMARK_TTL = 3600  # seconds
 
 # Benchmark indices: yfinance symbol → display label
 _BENCHMARKS = {
-    "^NSEI":   "Nifty 50",
-    "^NSMIDCP": "Nifty Midcap",
+    "^NSEI":    "Nifty 50",
+    "^CNX100":  "Nifty 100",
+    "^NSMIDCP": "Nifty Midcap 50",
+    "^CNXSC":   "Nifty Smallcap 100",
+    "^BSESN":   "Sensex",
+    "^NSEBANK": "Bank Nifty",
 }
 
 # Timeframe → (yfinance period string, approximate days back)

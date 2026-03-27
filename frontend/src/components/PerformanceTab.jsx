@@ -117,21 +117,6 @@ function AllocationBar({ label, actual, target, color }) {
   );
 }
 
-function FilterPill({ active, onClick, children, color = 'slate' }) {
-  const on = {
-    slate:  'bg-slate-600 border-slate-500 text-white',
-    blue:   'bg-blue-700/60 border-blue-500 text-blue-200',
-    purple: 'bg-purple-700/60 border-purple-500 text-purple-200',
-    yellow: 'bg-yellow-700/60 border-yellow-500 text-yellow-200',
-    amber:  'bg-amber-700/60 border-amber-500 text-amber-200',
-  }[color] || 'bg-slate-600 border-slate-500 text-white';
-  const off = 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200';
-  return (
-    <button onClick={onClick} className={`text-xs px-3 py-1.5 rounded-full font-medium transition border ${active ? on : off}`}>
-      {children}
-    </button>
-  );
-}
 
 function RangeBar52W({ low, high, position }) {
   if (low == null || high == null || position == null)
@@ -237,9 +222,6 @@ function HoldingsPerfRow({ h, mpr, expanded, onToggle }) {
 
 // ── Main Export ───────────────────────────────────────────────────────────────
 export default function PerformanceTab({ holdings = [], allHoldings = [], summary = null, multiPeriodReturns = [], benchmark = {} }) {
-  const [filterAsset,  setFilterAsset]  = useState('ALL');
-  const [filterSector, setFilterSector] = useState('ALL');
-  const [searchQ,      setSearchQ]      = useState('');
   const [sortKey,      setSortKey]      = useState('net_change_pct');
   const [sortDir,      setSortDir]      = useState('desc');
   const [expandedRow,  setExpandedRow]  = useState(null);
@@ -251,33 +233,9 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     [multiPeriodReturns],
   );
 
-  // Unique normalised sectors for filter chips
-  const allSectors = useMemo(() => {
-    const s = new Set((holdings || []).map(h => normSector(h.sector)).filter(Boolean));
-    return Array.from(s).sort();
-  }, [holdings]);
-
-  // Filtered holdings for the drill-down table
-  const filteredHoldings = useMemo(() => {
-    const activeSector = filterSector !== 'ALL' ? filterSector : null;
-    return (holdings || []).filter(h => {
-      if (filterAsset !== 'ALL') {
-        if (filterAsset === 'GOLD') { if (!isGold(h)) return false; }
-        else if (filterAsset === 'ETF') { if (h.asset_type !== 'ETF' || isGold(h)) return false; }
-        else if (h.asset_type !== filterAsset) return false;
-      }
-      if (activeSector && normSector(h.sector) !== activeSector) return false;
-      if (searchQ) {
-        const q = searchQ.toLowerCase();
-        if (!h.symbol.toLowerCase().includes(q) && !(h.name || '').toLowerCase().includes(q)) return false;
-      }
-      return true;
-    });
-  }, [holdings, filterAsset, filterSector, searchQ]);
-
-  // Sorted holdings for the drill-down table
+  // Sorted holdings for the drill-down table (holdings prop is already globally filtered)
   const sortedHoldings = useMemo(() => {
-    return [...filteredHoldings].sort((a, b) => {
+    return [...(holdings || [])].sort((a, b) => {
       let av, bv;
       if (PERIODS.some(p => p.key === sortKey)) {
         av = mprMap[a.symbol]?.returns?.[sortKey] ?? -Infinity;
@@ -288,7 +246,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
       }
       return sortDir === 'desc' ? bv - av : av - bv;
     });
-  }, [filteredHoldings, sortKey, sortDir, mprMap]);
+  }, [holdings, sortKey, sortDir, mprMap]);
 
   const handleSort = (key) => {
     if (key === sortKey) setSortDir(d => d === 'desc' ? 'asc' : 'desc');
@@ -334,9 +292,9 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
       assetActual, globalReturn1y, portMprGlobal };
   }, [holdings, summary, mprMap]);
 
-  // ── Filtered analytics (reacts to filter bar — drives all drill-down sections) ──
+  // ── Filtered analytics (driven by globally filtered holdings prop) ──────────
   const mf = useMemo(() => {
-    const hs = filteredHoldings;
+    const hs = holdings || [];
     if (!hs.length) return null;
     const bestAllTime  = [...hs].sort((a, b) => b.net_change_pct - a.net_change_pct).slice(0, 5);
     const worstAllTime = [...hs].sort((a, b) => a.net_change_pct - b.net_change_pct).slice(0, 5);
@@ -366,7 +324,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
       portMpr[key] = ws > 0 ? wr / ws : null;
     });
     return { bestAllTime, worstAllTime, todayBest, todayWorst, sectorRows, distribution, topByWeight, portMpr };
-  }, [filteredHoldings, mprMap]);
+  }, [holdings, mprMap]);
 
   // ── Nifty 50 returns shortcut ─────────────────────────────────────────────
   const niftyReturns = benchmark?.[NIFTY_KEY]?.returns || {};
@@ -412,7 +370,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
 
   // ── Per-holding signal engine ─────────────────────────────────────────────
   const signals = useMemo(() => {
-    return filteredHoldings.map(h => {
+    return (holdings || []).map(h => {
       const r  = mprMap[h.symbol]?.returns || {};
       const rp = mprMap[h.symbol]?.range_position ?? null;
       const alpha1y = (r['1y'] != null && niftyReturns['1y'] != null)
@@ -473,7 +431,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
 
       return { symbol: h.symbol, h, signal, reasons, holdDuration, alpha1y, ann1y };
     });
-  }, [filteredHoldings, mprMap, niftyReturns]);
+  }, [holdings, mprMap, niftyReturns]);
 
   if (!m) return (
     <div className="p-12 text-slate-500 text-center text-sm">
@@ -483,8 +441,6 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
 
   const { totalInvested, totalCurrent, totalPnl, totalPnlPct, todayPnl, todayPct,
     winners, losers, neutral, winRate, assetActual, globalReturn1y } = m;
-
-  const hasFilter = filterAsset !== 'ALL' || filterSector !== 'ALL' || searchQ;
 
   return (
     <div className="space-y-5 pb-8">
@@ -682,78 +638,12 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         );
       })()}
 
-      {/* ── Filter Bar ─────────────────────────────────────────────────────── */}
-      <div className="bg-slate-800 rounded-xl border border-slate-700/80 p-4 space-y-3 ring-1 ring-blue-900/30">
-        <div className="flex items-center gap-2 mb-1">
-          <span className="text-blue-400 text-xs font-semibold uppercase tracking-widest">🔽 Drill Down</span>
-          <span className="text-slate-500 text-[11px]">— filter the sections below by asset, sector, or symbol</span>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-slate-500 text-xs shrink-0">Asset:</span>
-          {[
-            { val: 'ALL',   label: 'All',       color: 'slate'  },
-            { val: 'STOCK', label: '📈 Stocks', color: 'blue'   },
-            { val: 'ETF',   label: '🏦 ETFs',   color: 'purple' },
-            { val: 'GOLD',  label: '🥇 Gold',   color: 'yellow' },
-            { val: 'MF',    label: '🏛️ MFs',    color: 'amber'  },
-          ].map(({ val, label, color }) => (
-            <FilterPill key={val} active={filterAsset === val} color={color}
-              onClick={() => { setFilterAsset(val); setFilterSector('ALL'); }}>
-              {label}
-            </FilterPill>
-          ))}
-          <div className="flex-1 min-w-[160px]">
-            <input type="text" placeholder="Search symbol or name…" value={searchQ}
-              onChange={e => setSearchQ(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-blue-500" />
-          </div>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-slate-500 text-xs shrink-0">Sector:</span>
-          <FilterPill active={filterSector === 'ALL'} color="slate"
-            onClick={() => setFilterSector('ALL')}>
-            All Sectors
-          </FilterPill>
-          {allSectors.map(s => (
-            <FilterPill key={s} active={filterSector === s} color="slate"
-              onClick={() => setFilterSector(filterSector === s ? 'ALL' : s)}>
-              {s}
-            </FilterPill>
-          ))}
-        </div>
-        {hasFilter && (
-          <div className="flex items-center justify-between pt-1 border-t border-slate-700/50">
-            <span className="text-[11px] text-blue-400">
-              Showing <strong>{filteredHoldings.length}</strong> of {holdings.length} holdings
-              {filterAsset !== 'ALL' && <> · {filterAsset === 'GOLD' ? '🥇 Gold' : filterAsset === 'ETF' ? '🏦 ETFs' : filterAsset === 'MF' ? '🏛️ MFs' : '📈 Stocks'}</>}
-              {filterSector !== 'ALL' && <> · {filterSector}</>}
-              {searchQ && <> · "{searchQ}"</>}
-            </span>
-            <button onClick={() => { setFilterAsset('ALL'); setFilterSector('ALL'); setSearchQ(''); }}
-              className="text-[11px] text-red-400 hover:text-red-300 transition">
-              ✕ Clear filters
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* ── Empty state when filters match nothing ─────────────────────────── */}
-      {filteredHoldings.length === 0 && (
-        <div className="bg-slate-800 rounded-xl border border-slate-700 p-10 text-center">
-          <div className="text-2xl mb-2">🔍</div>
-          <div className="text-slate-400 text-sm">No holdings match the current filters.</div>
-          <button onClick={() => { setFilterAsset('ALL'); setFilterSector('ALL'); setSearchQ(''); }}
-            className="mt-3 text-xs text-blue-400 hover:text-blue-300 transition">Clear filters</button>
-        </div>
-      )}
-
       {mf && (<>
 
       {/* ── Multi-period returns (filtered) ────────────────────────────────── */}
       <div className="bg-slate-800 rounded-xl border border-slate-700 p-4">
         <h3 className="text-slate-300 text-sm font-semibold mb-3">
           📈 Returns — Weighted Average
-          {hasFilter && <span className="ml-2 text-blue-400 text-xs font-normal">(filtered selection)</span>}
         </h3>
         <div className="grid grid-cols-4 gap-3">
           {PERIODS.map(({ key, label }) => (
@@ -770,7 +660,6 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         <div className="bg-slate-800 rounded-xl border border-slate-700 p-4">
           <h3 className="text-slate-300 text-sm font-semibold mb-3">
             📅 Today's Top Movers
-            {hasFilter && <span className="ml-2 text-blue-400 text-xs font-normal">(filtered)</span>}
           </h3>
           <div className="space-y-1.5">
             <div className="text-[10px] text-slate-500 font-medium uppercase tracking-widest mb-1">Best</div>
@@ -783,7 +672,6 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         <div className="bg-slate-800 rounded-xl border border-slate-700 p-4">
           <h3 className="text-slate-300 text-sm font-semibold mb-3">
             🏆 All-Time Performers
-            {hasFilter && <span className="ml-2 text-blue-400 text-xs font-normal">(filtered)</span>}
           </h3>
           <div className="space-y-1.5">
             <div className="text-[10px] text-slate-500 font-medium uppercase tracking-widest mb-1">Best</div>
@@ -800,9 +688,8 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-slate-300 text-sm font-semibold">
             🗂️ Sector P&L
-            {hasFilter && <span className="ml-2 text-blue-400 text-xs font-normal">(filtered)</span>}
           </h3>
-          <span className="text-[11px] text-slate-500 italic">Click a sector row to drill down</span>
+          <span className="text-[11px] text-slate-500 italic">Sector breakdown for selected holdings</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -819,14 +706,10 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
             <tbody className="divide-y divide-slate-700/40">
               {mf.sectorRows.map(r => {
                 const ret = r.invested ? r.pnl / r.invested * 100 : 0;
-                const isActive = filterSector === r.sector;
                 return (
-                  <tr key={r.sector}
-                    onClick={() => setFilterSector(isActive ? 'ALL' : r.sector)}
-                    className={`cursor-pointer transition ${isActive ? 'bg-blue-900/25 ring-1 ring-inset ring-blue-700/40' : 'hover:bg-slate-700/30'}`}>
+                  <tr key={r.sector} className="hover:bg-slate-700/30 transition">
                     <td className="py-2 pr-4">
-                      <span className={`font-medium ${isActive ? 'text-blue-300' : 'text-slate-300'}`}>{r.sector}</span>
-                      {isActive && <span className="ml-2 text-[10px] text-blue-400/70">↓ filtered</span>}
+                      <span className="font-medium text-slate-300">{r.sector}</span>
                     </td>
                     <td className="py-2 px-2 text-right text-slate-400">{fmtInr(r.invested)}</td>
                     <td className="py-2 px-2 text-right text-slate-300">{fmtInr(r.current)}</td>
@@ -900,7 +783,6 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
             <div className="flex items-center justify-between mb-1 flex-wrap gap-2">
               <h3 className="text-slate-300 text-sm font-semibold">
                 🧭 Action Intelligence
-                {hasFilter && <span className="ml-2 text-blue-400 text-xs font-normal">(filtered)</span>}
               </h3>
               <div className="flex items-center gap-2 flex-wrap">
                 {ORDER.map(sig => {
@@ -991,7 +873,6 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         <div className="bg-slate-800 rounded-xl border border-slate-700 p-4">
           <h3 className="text-slate-300 text-sm font-semibold mb-3">
             📊 P&L Distribution
-            {hasFilter && <span className="ml-2 text-blue-400 text-xs font-normal">(filtered)</span>}
           </h3>
           <ResponsiveContainer width="100%" height={200}>
             <BarChart data={mf.distribution} margin={{ top: 4, right: 8, left: -22, bottom: 0 }}>
@@ -1012,7 +893,6 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         <div className="bg-slate-800 rounded-xl border border-slate-700 p-4">
           <h3 className="text-slate-300 text-sm font-semibold mb-3">
             ⚖️ Concentration — Top by Weight
-            {hasFilter && <span className="ml-2 text-blue-400 text-xs font-normal">(filtered)</span>}
           </h3>
           <div className="space-y-2">
             {mf.topByWeight.map((h, i) => (

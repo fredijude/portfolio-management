@@ -3,7 +3,7 @@ import toast from 'react-hot-toast';
 
 import Navbar from '../components/Navbar';
 import SummaryCards from '../components/SummaryCards';
-import { SectorPieChart, SectorBarChart } from '../components/AllocationChart';
+import { SectorPieChart } from '../components/AllocationChart';
 import HoldingsTable from '../components/HoldingsTable';
 import DailyDeskTab from '../components/DailyDeskTab';
 import PerformanceTab from '../components/PerformanceTab';
@@ -11,7 +11,7 @@ import HoldingDetailsPanel from '../components/HoldingDetailsPanel';
 import UploadModal from '../components/UploadModal';
 import RebalanceModal from '../components/RebalanceModal';
 
-import { useSummary, useHoldings, useSectors, useAssetClass, useSectorMomentum, useMultiPeriodReturns, useBenchmark, useInvalidate } from '../hooks/usePortfolio';
+import { useSummary, useHoldings, useSectorMomentum, useMultiPeriodReturns, useBenchmark, useInvalidate } from '../hooks/usePortfolio';
 import { useSSE } from '../hooks/useSSE';
 
 // Gold ETFs — treated as their own top-level asset class
@@ -27,15 +27,7 @@ function getAssetClass(h) {
 export default function Dashboard() {
   const [uploadMode, setUploadMode] = useState(null);     // 'fresh' | 'rebalance' | null
   const [showRebalance, setShowRebalance] = useState(false);
-  const [activeChart, setActiveChart] = useState('sector'); // 'sector' | 'bar' | 'asset'
-
-  // Cross-component interactivity state
-  const [selectedFilter, setSelectedFilter] = useState(null); // { label, field } | null — from pie click
-  const [hoveredFilter, setHoveredFilter]   = useState(null); // { label, field } | null — from pie hover
   const [selectedHolding, setSelectedHolding] = useState(null); // holding object | null
-
-  // Drill-down: null = Level 1 (Asset Class); string = Level 2 (sectors within that class)
-  const [drillAsset, setDrillAsset] = useState(null);
 
   // Investment horizon (years) — drives AI analysis
   const [horizon, setHorizon] = useState(15);
@@ -54,8 +46,7 @@ export default function Dashboard() {
 
   const { data: summary, isLoading: summaryLoading } = useSummary();
   const { data: holdings, isLoading: holdingsLoading } = useHoldings();
-  const { data: sectors } = useSectors();
-  const { data: assetClass } = useAssetClass();
+
   const { data: sectorMomentum = [] } = useSectorMomentum();
   const { data: multiPeriodReturns = [], isLoading: mprLoading } = useMultiPeriodReturns();
   const { data: benchmark = {} } = useBenchmark();
@@ -107,17 +98,6 @@ export default function Dashboard() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!holdings?.length]);   // only fires when holdings go from empty → loaded
 
-  // Prepare asset-class chart data (raw backend groups by asset_type)
-  const assetChartData = assetClass || [];
-
-  // ── Asset class counts for global filter pills ───────────────────────────────
-  const assetClassCounts = useMemo(() => {
-    if (!holdings?.length) return {};
-    const m = {};
-    for (const h of holdings) { const cls = getAssetClass(h); m[cls] = (m[cls] ?? 0) + 1; }
-    return m;
-  }, [holdings]);
-
   // ── Global filter (above tabs) — constrains EVERYTHING below ────────────────
   const globallyFilteredHoldings = useMemo(() => {
     if (!holdings?.length) return [];
@@ -127,18 +107,11 @@ export default function Dashboard() {
     return rows;
   }, [holdings, globalAssetFilter, globalSectorFilter]);
 
-  // Sector chips shown under the asset class pills (only when a class is selected)
-  const globalFilterSectors = useMemo(() => {
-    if (!holdings?.length || globalAssetFilter === 'ALL') return [];
-    const base = holdings.filter(h => getAssetClass(h) === globalAssetFilter);
-    return Array.from(new Set(base.map(h => h.sector || 'Other'))).sort();
-  }, [holdings, globalAssetFilter]);
-
-  // ── Level 1: asset-class pie — based on globally filtered holdings ───────────
-  const level1Data = useMemo(() => {
-    if (!globallyFilteredHoldings.length) return [];
+  // ── allLevel1Data: Asset Class chart — always from FULL holdings (unfiltered) ─
+  const allLevel1Data = useMemo(() => {
+    if (!holdings?.length) return [];
     const buckets = {};
-    for (const h of globallyFilteredHoldings) {
+    for (const h of holdings) {
       const cls = getAssetClass(h);
       if (!buckets[cls]) buckets[cls] = { asset_class: cls, invested: 0, current: 0, pnl: 0 };
       buckets[cls].invested += h.invested_value;
@@ -153,21 +126,15 @@ export default function Dashboard() {
       current:  parseFloat(b.current.toFixed(2)),
       pnl:      parseFloat(b.pnl.toFixed(2)),
     })).sort((a, b) => b.current - a.current);
-  }, [globallyFilteredHoldings]);
+  }, [holdings]);
 
-  // ── Holdings pre-filtered by chart drill + global filter ─────────────────────
-  const drillFilteredHoldings = useMemo(() => {
-    if (!drillAsset) return globallyFilteredHoldings;
-    return globallyFilteredHoldings.filter(h => getAssetClass(h) === drillAsset);
-  }, [drillAsset, globallyFilteredHoldings]);
-
-  // ── Level 2: sector breakdown within drilled asset class ─────────────────────
-  const level2Data = useMemo(() => {
-    if (!drillAsset || !globallyFilteredHoldings.length) return [];
-    const filtered = globallyFilteredHoldings.filter(h => getAssetClass(h) === drillAsset);
-    const total = filtered.reduce((s, h) => s + h.current_value, 0) || 1;
+  // ── allLevel2Data: Sector chart — from asset-class-filtered holdings ──────────
+  const allLevel2Data = useMemo(() => {
+    if (!holdings?.length) return [];
+    const base = globalAssetFilter === 'ALL' ? holdings : holdings.filter(h => getAssetClass(h) === globalAssetFilter);
+    const total = base.reduce((s, h) => s + h.current_value, 0) || 1;
     const sectorMap = {};
-    for (const h of filtered) {
+    for (const h of base) {
       const s = h.sector || 'Other';
       if (!sectorMap[s]) sectorMap[s] = { sector: s, invested: 0, current: 0, pnl: 0 };
       sectorMap[s].invested += h.invested_value;
@@ -181,23 +148,12 @@ export default function Dashboard() {
       current:  parseFloat(v.current.toFixed(2)),
       pnl:      parseFloat(v.pnl.toFixed(2)),
     })).sort((a, b) => b.current - a.current);
-  }, [drillAsset, globallyFilteredHoldings]);
+  }, [holdings, globalAssetFilter]);
 
-  // Pie chart callbacks — reset drill + filters when switching chart tabs
-  const handleChartTabChange = (tab) => {
-    setActiveChart(tab);
-    setSelectedFilter(null);
-    setHoveredFilter(null);
-    setDrillAsset(null);
-  };
-
-  // Global filter change — resets all downstream state
+  // Global filter change — resets sector when asset class changes
   const handleGlobalAssetFilterChange = (val) => {
     setGlobalAssetFilter(val);
     setGlobalSectorFilter('ALL');
-    setDrillAsset(null);
-    setSelectedFilter(null);
-    setHoveredFilter(null);
   };
 
   return (
@@ -252,71 +208,69 @@ export default function Dashboard() {
           )}
         </div>
 
-        {/* ── Global Asset Class Filter — affects ENTIRE dashboard ────────── */}
-        <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl px-4 py-3 space-y-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider shrink-0">🎯 Focus:</span>
-            {[
-              ['ALL',           '🏦 All',          null],
-              ['Equity',        '📈 Equity',        'bg-blue-700/60 border-blue-500 text-blue-200'],
-              ['Mutual Fund',   '🏛️ Mutual Funds',  'bg-amber-700/60 border-amber-500 text-amber-200'],
-              ['Gold',          '🥇 Gold',          'bg-yellow-700/60 border-yellow-500 text-yellow-200'],
-              ['International', '🌍 International', 'bg-purple-700/60 border-purple-500 text-purple-200'],
-            ].map(([val, label, activeStyle]) => {
-              const count = val === 'ALL' ? (holdings?.length ?? 0) : (assetClassCounts[val] ?? 0);
-              const isActive = globalAssetFilter === val;
-              if (val !== 'ALL' && count === 0) return null; // hide empty buckets
-              return (
-                <button
-                  key={val}
-                  onClick={() => handleGlobalAssetFilterChange(val)}
-                  className={`text-xs px-3 py-1.5 rounded-full font-medium transition border flex items-center gap-1.5
-                    ${isActive
-                      ? (activeStyle ?? 'bg-slate-600 border-slate-500 text-white')
-                      : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200'}`}
-                >
-                  {label}
-                  <span className={`text-[10px] tabular-nums ${isActive ? 'opacity-75' : 'text-slate-500'}`}>({count})</span>
-                </button>
-              );
-            })}
+        {/* ── Global Allocation Filter — interactive charts affect entire dashboard ── */}
+        <div className="bg-slate-800/60 border border-slate-700/60 rounded-xl p-4">
+          {/* Header row */}
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">🎯 Portfolio Lens</span>
+              {(globalAssetFilter !== 'ALL' || globalSectorFilter !== 'ALL') && (
+                <span className="text-[11px] text-slate-400">
+                  — showing{' '}
+                  <span className="text-emerald-400 font-semibold">{globallyFilteredHoldings.length}</span>
+                  {' '}of {holdings?.length ?? 0} holdings
+                  {globalAssetFilter !== 'ALL' && <span className="text-slate-500"> · {globalAssetFilter}</span>}
+                  {globalSectorFilter !== 'ALL' && <span className="text-slate-500"> · {globalSectorFilter}</span>}
+                </span>
+              )}
+            </div>
             {(globalAssetFilter !== 'ALL' || globalSectorFilter !== 'ALL') && (
               <button
-                onClick={() => handleGlobalAssetFilterChange('ALL')}
-                className="ml-auto text-[11px] text-slate-500 hover:text-slate-300 transition flex items-center gap-1"
+                onClick={() => { handleGlobalAssetFilterChange('ALL'); }}
+                className="text-[11px] text-slate-500 hover:text-slate-300 transition flex items-center gap-1 border border-slate-700 rounded-lg px-2.5 py-1 hover:border-slate-500"
               >
-                ✕ Clear
+                ✕ Clear filters
               </button>
-            )}
-            {(globalAssetFilter !== 'ALL' || globalSectorFilter !== 'ALL') && (
-              <span className="text-[11px] text-slate-400 ml-1">
-                <span className="text-emerald-400 font-semibold">{globallyFilteredHoldings.length}</span>
-                {' '}of {holdings?.length ?? 0} holdings
-                {globalAssetFilter !== 'ALL' && <span className="text-slate-500"> · {globalAssetFilter}</span>}
-                {globalSectorFilter !== 'ALL' && <span className="text-slate-500"> · {globalSectorFilter}</span>}
-              </span>
             )}
           </div>
 
-          {/* Sector chips — appear only when an asset class is selected */}
-          {globalFilterSectors.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] text-slate-500 uppercase tracking-wider font-medium mr-1">Sector:</span>
-              <button
-                onClick={() => setGlobalSectorFilter('ALL')}
-                className={`text-[11px] px-2.5 py-1 rounded-full border font-medium transition
-                  ${globalSectorFilter === 'ALL' ? 'bg-emerald-700/60 border-emerald-500 text-emerald-200' : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700'}`}
-              >All Sectors</button>
-              {globalFilterSectors.map(sec => (
-                <button
-                  key={sec}
-                  onClick={() => setGlobalSectorFilter(sec)}
-                  className={`text-[11px] px-2.5 py-1 rounded-full border font-medium transition
-                    ${globalSectorFilter === sec ? 'bg-emerald-700/60 border-emerald-500 text-emerald-200' : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700'}`}
-                >{sec}</button>
-              ))}
+          {/* Two charts side-by-side */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Left: Asset Class donut — clicking sets globalAssetFilter */}
+            <div>
+              <p className="text-[10px] text-slate-500 uppercase tracking-wider font-medium mb-1 text-center">
+                Asset Class {globalAssetFilter !== 'ALL' && <span className="text-emerald-400 normal-case">· {globalAssetFilter} selected</span>}
+              </p>
+              <SectorPieChart
+                data={allLevel1Data}
+                chartKey="asset_class"
+                selectedSlice={globalAssetFilter !== 'ALL' ? { label: globalAssetFilter, field: 'asset_class' } : null}
+                onSliceClick={(slice) => {
+                  if (!slice) { handleGlobalAssetFilterChange('ALL'); return; }
+                  handleGlobalAssetFilterChange(slice.label);
+                }}
+                onSliceHover={null}
+              />
             </div>
-          )}
+
+            {/* Right: Sector donut — shows sectors for selected asset class; clicking sets globalSectorFilter */}
+            <div>
+              <p className="text-[10px] text-slate-500 uppercase tracking-wider font-medium mb-1 text-center">
+                Sector {globalAssetFilter !== 'ALL' ? `(${globalAssetFilter})` : '(All)'}
+                {globalSectorFilter !== 'ALL' && <span className="text-emerald-400"> · {globalSectorFilter} selected</span>}
+              </p>
+              <SectorPieChart
+                data={allLevel2Data}
+                chartKey="sector"
+                selectedSlice={globalSectorFilter !== 'ALL' ? { label: globalSectorFilter, field: 'sector' } : null}
+                onSliceClick={(slice) => {
+                  if (!slice) { setGlobalSectorFilter('ALL'); return; }
+                  setGlobalSectorFilter(slice.label);
+                }}
+                onSliceHover={null}
+              />
+            </div>
+          </div>
         </div>
 
         {/* ── Main Tab Navigation ─────────────────────────────────────────── */}
@@ -363,145 +317,31 @@ export default function Dashboard() {
 
         {/* ── Tab: Portfolio (Sector Chart + filtered holdings table) ──────── */}
         {activeTab === 'portfolio' && (
-          <div className="space-y-6">
-            {/* Charts Row */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Left: Sector / Asset class chart — primary interaction */}
-              <div className="bg-slate-800 rounded-xl border border-slate-700 p-5">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-white font-medium">Sector Allocation</h2>
-                  <div className="flex gap-1.5">
-                    {[['sector', 'Sector Pie'], ['bar', 'Sector Bar'], ['asset', 'Asset Class']].map(([k, label]) => (
-                      <button
-                        key={k}
-                        onClick={() => handleChartTabChange(k)}
-                        className={`text-xs px-2.5 py-1 rounded-lg transition ${
-                          activeChart === k ? 'bg-emerald-700 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {activeChart === 'sector' && (
-                  <SectorPieChart
-                    data={sectors}
-                    chartKey="sector"
-                    selectedSlice={selectedFilter?.field === 'sector' ? selectedFilter : null}
-                    onSliceClick={setSelectedFilter}
-                    onSliceHover={setHoveredFilter}
-                  />
-                )}
-                {activeChart === 'bar' && <SectorBarChart data={sectors} />}
-                {activeChart === 'asset' && (
-                  drillAsset ? (
-                    <div>
-                      <div className="flex items-center gap-2 mb-3 text-xs">
-                        <button
-                          onClick={() => { setDrillAsset(null); setSelectedFilter(null); setHoveredFilter(null); }}
-                          className="text-emerald-400 hover:text-white transition font-medium"
-                        >
-                          ← Asset Class
-                        </button>
-                        <span className="text-slate-600">/</span>
-                        <span className="text-slate-300 font-semibold">{drillAsset}</span>
-                      </div>
-                      <SectorPieChart
-                        data={level2Data}
-                        chartKey="sector"
-                        selectedSlice={selectedFilter?.field === 'sector' ? selectedFilter : null}
-                        onSliceClick={setSelectedFilter}
-                        onSliceHover={setHoveredFilter}
-                      />
-                    </div>
-                  ) : (
-                    <SectorPieChart
-                      data={level1Data}
-                      chartKey="asset_class"
-                      selectedSlice={null}
-                      onSliceClick={(slice) => {
-                        if (!slice) return;
-                        setDrillAsset(slice.label);
-                        setSelectedFilter(null);
-                        setHoveredFilter(null);
-                      }}
-                      onSliceHover={null}
-                    />
-                  )
-                )}
-              </div>
-
-              {/* Right: Asset Class breakdown table */}
-              <div className="bg-slate-800 rounded-xl border border-slate-700 p-5">
-                <h2 className="text-white font-medium mb-4">Asset Class Breakdown</h2>
-                {assetChartData.length === 0 ? (
-                  <div className="text-slate-500 text-sm text-center py-12">No data — upload a portfolio</div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="text-slate-400 text-xs border-b border-slate-700">
-                          {['Type', 'Invested', 'Current', 'P&L', 'Weight'].map(h => (
-                            <th key={h} className="px-3 py-2 text-left font-medium">{h}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {assetChartData.map((row, i) => {
-                          const pnlPos = row.pnl >= 0;
-                          const fmt = v => `₹${(v / 100000).toFixed(1)}L`;
-                          return (
-                            <tr key={i} className="border-b border-slate-700/50 hover:bg-slate-700/20">
-                              <td className="px-3 py-2.5 font-semibold text-white">{row.asset_type}</td>
-                              <td className="px-3 py-2.5 text-slate-300">{fmt(row.invested)}</td>
-                              <td className="px-3 py-2.5 text-slate-200">{fmt(row.current)}</td>
-                              <td className={`px-3 py-2.5 font-medium ${pnlPos ? 'text-emerald-400' : 'text-red-400'}`}>
-                                {pnlPos ? '+' : ''}{fmt(row.pnl)}
-                              </td>
-                              <td className="px-3 py-2.5 text-slate-300">{row.weight_pct.toFixed(1)}%</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Holdings table — filtered by chart selection */}
-            <div>
-              <h2 className="text-white font-medium mb-3">
-                Holdings
-                {drillAsset && (
-                  <span className="ml-2 text-xs text-emerald-400 font-normal">
-                    › {drillAsset}
-                    {selectedFilter && ` › ${selectedFilter.label}`}
-                  </span>
-                )}
-                {!drillAsset && selectedFilter && (
-                  <span className="ml-2 text-xs text-emerald-400 font-normal">
-                    filtered: {selectedFilter.label}
-                  </span>
-                )}
-                {holdingsLoading && <span className="text-slate-500 text-sm font-normal ml-2">Loading…</span>}
-              </h2>
-              <HoldingsTable
-                holdings={drillFilteredHoldings}
-                streamedSuggestions={streamedSuggestions}
-                sectorFilter={selectedFilter}
-                hoveredFilter={hoveredFilter}
-                onSelectHolding={setSelectedHolding}
-                onClearFilters={() => setSelectedFilter(null)}
-                horizon={horizon}
-                activeTab="overview"
-                summary={summaryLoading ? null : summary}
-                sectorMomentum={sectorMomentum}
-                multiPeriodReturns={multiPeriodReturns}
-                benchmark={benchmark}
-              />
-            </div>
+          <div>
+            <h2 className="text-white font-medium mb-3">
+              Holdings
+              {(globalAssetFilter !== 'ALL' || globalSectorFilter !== 'ALL') && (
+                <span className="ml-2 text-xs text-emerald-400 font-normal">
+                  › {globalAssetFilter !== 'ALL' ? globalAssetFilter : 'All'}
+                  {globalSectorFilter !== 'ALL' && ` › ${globalSectorFilter}`}
+                </span>
+              )}
+              {holdingsLoading && <span className="text-slate-500 text-sm font-normal ml-2">Loading…</span>}
+            </h2>
+            <HoldingsTable
+              holdings={globallyFilteredHoldings}
+              streamedSuggestions={streamedSuggestions}
+              sectorFilter={globalSectorFilter !== 'ALL' ? { label: globalSectorFilter, field: 'sector' } : null}
+              hoveredFilter={null}
+              onSelectHolding={setSelectedHolding}
+              onClearFilters={() => setGlobalSectorFilter('ALL')}
+              horizon={horizon}
+              activeTab="overview"
+              summary={summaryLoading ? null : summary}
+              sectorMomentum={sectorMomentum}
+              multiPeriodReturns={multiPeriodReturns}
+              benchmark={benchmark}
+            />
           </div>
         )}
 

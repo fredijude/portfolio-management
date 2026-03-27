@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { Info, Search, TrendingUp, Layers, Landmark, XCircle, ArrowUpDown, ChevronUp, ChevronDown } from 'lucide-react';
+import { Info, TrendingUp, Layers, Landmark, XCircle, ArrowUpDown, ChevronUp, ChevronDown } from 'lucide-react';
 import ActionBadge from './ActionBadge';
 
 const fmtINR = (n) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(n);
@@ -16,8 +16,14 @@ const ASSET_ICONS = { STOCK: TrendingUp, ETF: Layers, MF: Landmark };
 // Gold ETF detection helper (module-level — no state dependency)
 const isGold = (h) => (h.sector || '').toLowerCase().includes('gold');
 
-// Normalise sector name: "IT ETF" → "IT", "Gold ETF" → "Gold", etc.
-const normSector = (s) => (s || 'Other').replace(/\s+ETF$/i, '').trim();
+// Normalise sector name: "IT ETF" → "IT", "Pharma ETF" → "Pharma", etc.
+const normSector = (s) => {
+  if (!s) return 'Other';
+  if (s === 'IT ETF') return 'IT';
+  if (s === 'Pharma ETF') return 'Pharma';
+  return s;
+};
+
 
 const TABS = ['Overview', 'Fundamentals', 'Technical', 'Risk', 'SWOT', 'Strategy'];
 
@@ -254,8 +260,9 @@ function StrategyPanel({ suggestion, holding, horizon = 15 }) {
 function PerformancePane({ holding, signalData, mprMap, benchmarkReturns }) {
   const mpr = mprMap[holding.id] || mprMap[holding.symbol] || {};
   const bm  = benchmarkReturns || {};
-  const PERIODS = ['1m', '3m', '6m', '1y'];
-  const periodLabel = { '1m': '1M', '3m': '3M', '6m': '6M', '1y': '1Y' };
+  const SHORT_PERIODS = ['1m', '3m', '6m', '1y'];
+  const LONG_PERIODS  = ['3y', '5y', '10y'];
+  const periodLabel   = { '1m': '1M', '3m': '3M', '6m': '6M', '1y': '1Y', '3y': '3Y', '5y': '5Y', '10y': '10Y' };
 
   const high = holding.week52_high ?? holding.high_52w ?? null;
   const low  = holding.week52_low  ?? holding.low_52w  ?? null;
@@ -269,7 +276,11 @@ function PerformancePane({ holding, signalData, mprMap, benchmarkReturns }) {
     : rangePct > 40 ? 'bg-amber-400'
     : 'bg-emerald-400';
 
-  const hurdleAnnualised = { '1m': HURDLE / 12, '3m': HURDLE / 4, '6m': HURDLE / 2, '1y': HURDLE };
+  // Cumulative hurdle at 12% p.a. compounded for each period
+  const hurdleForPeriod = (key) => {
+    const months = { '1m': 1, '3m': 3, '6m': 6, '1y': 12, '3y': 36, '5y': 60, '10y': 120 }[key];
+    return months ? (Math.pow(1.12, months / 12) - 1) * 100 : null;
+  };
 
   return (
     <div className="space-y-4">
@@ -308,39 +319,42 @@ function PerformancePane({ holding, signalData, mprMap, benchmarkReturns }) {
       )}
 
       {/* Period returns vs benchmark vs hurdle */}
-      <div>
-        <p className="text-[11px] text-slate-500 mb-2">Period Returns vs Benchmark &amp; Hurdle</p>
-        <div className="grid grid-cols-4 gap-1.5">
-          {PERIODS.map(p => {
-            const ret  = mpr[p] ?? null;
-            const bmRet = bm[p] ?? null;
-            const hurdle = hurdleAnnualised[p];
-            const alpha = (ret != null && bmRet != null) ? ret - bmRet : null;
-            const beatHurdle = ret != null ? ret >= hurdle : null;
-            return (
-              <div key={p} className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-2 text-center">
-                <p className="text-[10px] text-slate-500 mb-1">{periodLabel[p]}</p>
-                <p className={`text-sm font-bold ${ret == null ? 'text-slate-600' : ret >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                  {ret != null ? `${ret >= 0 ? '+' : ''}${ret.toFixed(1)}%` : '—'}
-                </p>
-                {bmRet != null && (
-                  <p className="text-[10px] text-slate-500 mt-0.5">Nifty {bmRet >= 0 ? '+' : ''}{bmRet.toFixed(1)}%</p>
-                )}
-                {alpha != null && (
-                  <p className={`text-[10px] font-medium mt-0.5 ${alpha >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                    α {alpha >= 0 ? '+' : ''}{alpha.toFixed(1)}%
+      {[{ title: 'Short-Term Returns vs Benchmark & Hurdle', periods: SHORT_PERIODS },
+        { title: 'Long-Term Returns vs Benchmark & Hurdle', periods: LONG_PERIODS }].map(({ title, periods }) => (
+        <div key={title}>
+          <p className="text-[11px] text-slate-500 mb-2">{title}</p>
+          <div className={`grid gap-1.5 ${periods.length === 4 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+            {periods.map(p => {
+              const ret        = mpr?.returns?.[p] ?? null;
+              const bmRet      = bm[p] ?? null;
+              const hurdle     = hurdleForPeriod(p);
+              const alpha      = (ret != null && bmRet != null) ? ret - bmRet : null;
+              const beatHurdle = (ret != null && hurdle != null) ? ret >= hurdle : null;
+              return (
+                <div key={p} className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-2 text-center">
+                  <p className="text-[10px] text-slate-500 mb-1">{periodLabel[p]}</p>
+                  <p className={`text-sm font-bold ${ret == null ? 'text-slate-600' : ret >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {ret != null ? `${ret >= 0 ? '+' : ''}${ret.toFixed(1)}%` : '—'}
                   </p>
-                )}
-                {beatHurdle != null && (
-                  <span className={`text-[9px] px-1 py-0.5 rounded mt-1 inline-block ${beatHurdle ? 'bg-emerald-900/60 text-emerald-400' : 'bg-red-900/40 text-red-400'}`}>
-                    {beatHurdle ? `✓ >${hurdle.toFixed(0)}%` : `✗ <${hurdle.toFixed(0)}%`}
-                  </span>
-                )}
-              </div>
-            );
-          })}
+                  {bmRet != null && (
+                    <p className="text-[10px] text-slate-500 mt-0.5">Nifty {bmRet >= 0 ? '+' : ''}{bmRet.toFixed(1)}%</p>
+                  )}
+                  {alpha != null && (
+                    <p className={`text-[10px] font-medium mt-0.5 ${alpha >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                      α {alpha >= 0 ? '+' : ''}{alpha.toFixed(1)}%
+                    </p>
+                  )}
+                  {beatHurdle != null && hurdle != null && (
+                    <span className={`text-[9px] px-1 py-0.5 rounded mt-1 inline-block ${beatHurdle ? 'bg-emerald-900/60 text-emerald-400' : 'bg-red-900/40 text-red-400'}`}>
+                      {beatHurdle ? `✓ >${hurdle.toFixed(0)}%` : `✗ <${hurdle.toFixed(0)}%`}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ))}
 
       {/* Cost analysis */}
       <div className="grid grid-cols-3 gap-1.5">
@@ -752,19 +766,10 @@ export default function HoldingsTable({
   benchmark = null,        // { returns: { '1m','3m','6m','1y' } } — Nifty 50
 }) {
   const [expanded, setExpanded] = useState(null);
-  const [assetFilter, setAssetFilter]       = useState('ALL');   // ALL | STOCK | ETF | GOLD | MF
-  const [localSectorFilter, setLocalSector] = useState('ALL');
-  const [search, setSearch] = useState('');
   const focusRowRef = useRef(null);
   // { key: string|null, direction: 'asc'|'desc' }
   // key=null means natural (upload) order; key persists across tab switches.
   const [sortConfig, setSortConfig] = useState({ key: null, direction: 'asc' });
-
-  // Derive unique sectors from all holdings, merging ETF variants (e.g. "IT ETF" → "IT")
-  const allSectors = useMemo(() => {
-    const s = new Set((holdings || []).map(h => normSector(h.sector)));
-    return ['ALL', ...Array.from(s).sort()];
-  }, [holdings]);
 
   // When a focusSymbol is provided (e.g. navigated from Daily Desk), auto-expand that row.
   useEffect(() => {
@@ -785,13 +790,6 @@ export default function HoldingsTable({
     suggestionsMap[s.holding_id] = s;
   }
 
-  const handleClearAll = () => {
-    setSearch('');
-    setAssetFilter('ALL');
-    setLocalSector('ALL');
-    onClearFilters?.();
-  };
-
   // Toggle sort: same column → flip direction; new column → asc
   const handleSort = (key) => {
     if (!key) return;
@@ -802,22 +800,15 @@ export default function HoldingsTable({
     );
   };
 
-  const hasActiveFilter = search || assetFilter !== 'ALL' || localSectorFilter !== 'ALL' || sectorFilter;
-
+  // holdings prop is already globally filtered by Dashboard (Portfolio Lens)
+  // Only apply the sectorFilter from the parent (pie-chart click passthrough)
   const filtered = (holdings || []).filter(h => {
-    // Asset class filter (pill buttons)
-    if (assetFilter !== 'ALL') {
-      if (assetFilter === 'GOLD') { if (!isGold(h)) return false; }
-      else if (assetFilter === 'ETF') { if (h.asset_type !== 'ETF' || isGold(h)) return false; }
-      else { if (h.asset_type !== assetFilter) return false; }
+    if (sectorFilter) {
+      const hVal = sectorFilter.field === 'sector'
+        ? normSector(h.sector || 'Other')
+        : h[sectorFilter.field];
+      if (hVal !== sectorFilter.label) return false;
     }
-    // Local sector filter (chips; normalised so "IT ETF" matches the "IT" chip)
-    if (localSectorFilter !== 'ALL' && normSector(h.sector) !== localSectorFilter) return false;
-    // Pie chart filter (from parent)
-    if (sectorFilter && h[sectorFilter.field] !== sectorFilter.label) return false;
-    // Search
-    if (search && !h.symbol.toLowerCase().includes(search.toLowerCase()) &&
-        !(h.name || '').toLowerCase().includes(search.toLowerCase())) return false;
     return true;
   });
 
@@ -855,21 +846,9 @@ export default function HoldingsTable({
 
   return (
     <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
-      {/* ── Row 1: Search + active pie-chart badge + count ── */}
+      {/* ── Header row: count + optional pie-chart filter badge ── */}
       <div className="flex flex-wrap items-center gap-2.5 px-4 py-3 border-b border-slate-700">
-
-        {/* Search */}
-        <div className="relative">
-          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-          <input
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Search symbol or name…"
-            className="bg-slate-700 text-sm text-white rounded-lg pl-8 pr-3 py-1.5 w-52 outline-none focus:ring-1 focus:ring-emerald-500"
-          />
-        </div>
-
-        {/* Active sector/asset filter badge from pie chart */}
+        <span className="text-slate-500 text-xs">{filtered.length} holdings</span>
         {sectorFilter && (
           <span className="inline-flex items-center gap-1.5 text-xs bg-emerald-900/50 text-emerald-300 border border-emerald-700/60 px-2.5 py-1 rounded-full">
             <span className="text-emerald-500">
@@ -885,65 +864,7 @@ export default function HoldingsTable({
             </button>
           </span>
         )}
-
-        {/* Clear all filters */}
-        {hasActiveFilter && (
-          <button
-            onClick={handleClearAll}
-            className="text-xs text-slate-400 hover:text-white px-2.5 py-1 rounded-lg hover:bg-slate-700 transition flex items-center gap-1"
-          >
-            <XCircle size={12} /> Clear Filters
-          </button>
-        )}
-
-        <span className="ml-auto text-slate-500 text-xs">{filtered.length} holdings</span>
       </div>
-
-      {/* ── Row 2: Asset class filter pills ── */}
-      <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 border-b border-slate-700/60">
-        <span className="text-[11px] text-slate-500 font-medium uppercase tracking-wider mr-1">Class:</span>
-        {[
-          ['ALL',   'All'],
-          ['STOCK', '📈 Stocks'],
-          ['ETF',   '🏦 ETFs'],
-          ['GOLD',  '🥇 Gold'],
-          ['MF',    '🏛️ MFs'],
-        ].map(([val, label]) => (
-          <button
-            key={val}
-            onClick={() => { setAssetFilter(val); setLocalSector('ALL'); }}
-            className={`text-xs px-3 py-1.5 rounded-full font-medium transition border
-              ${assetFilter === val
-                ? val === 'GOLD'  ? 'bg-yellow-700/60 border-yellow-500 text-yellow-200'
-                  : val === 'MF'  ? 'bg-amber-700/60 border-amber-500 text-amber-200'
-                  : val === 'ETF' ? 'bg-purple-700/60 border-purple-500 text-purple-200'
-                  : val === 'STOCK'? 'bg-blue-700/60 border-blue-500 text-blue-200'
-                  : 'bg-slate-600 border-slate-500 text-white'
-                : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200'}`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* ── Row 3: Sector filter chips (dynamic, includes ETF sectors) ── */}
-      {allSectors.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 border-b border-slate-700/60">
-          <span className="text-[11px] text-slate-500 font-medium uppercase tracking-wider mr-1">Sector:</span>
-          {allSectors.map(sec => (
-            <button
-              key={sec}
-              onClick={() => setLocalSector(sec)}
-              className={`text-[11px] px-2.5 py-1 rounded-full font-medium transition border
-                ${localSectorFilter === sec
-                  ? 'bg-emerald-700/60 border-emerald-500 text-emerald-200'
-                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200'}`}
-            >
-              {sec === 'ALL' ? 'All Sectors' : sec}
-            </button>
-          ))}
-        </div>
-      )}
 
       {/* ── Summary & Actions tab layout ── */}
       {activeTab === 'summary' ? (

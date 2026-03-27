@@ -261,12 +261,14 @@ def invalidate_mpr_cache():
 
 
 def _fetch_benchmark_returns(yf_symbol: str) -> Dict[str, Optional[float]]:
-    """Fetch 1m/3m/6m/1y returns for an index symbol via yfinance."""
-    null_returns = {"1m": None, "3m": None, "6m": None, "1y": None}
+    """Fetch 1m/3m/6m/1y/3y/5y/10y returns for an index symbol via yfinance."""
+    _BM_PERIODS = [("1m", 30), ("3m", 90), ("6m", 182), ("1y", 365),
+                   ("3y", 365 * 3), ("5y", 365 * 5), ("10y", 365 * 10)]
+    null_returns = {k: None for k, _ in _BM_PERIODS}
     try:
         import yfinance as yf
         ticker = yf.Ticker(yf_symbol)
-        hist = ticker.history(period="2y", auto_adjust=True)
+        hist = ticker.history(period="10y", auto_adjust=True)
         if hist.empty or len(hist) < 2:
             return null_returns
         # Normalise to tz-naive
@@ -279,7 +281,7 @@ def _fetch_benchmark_returns(yf_symbol: str) -> Dict[str, Optional[float]]:
         if current_px is None:
             return null_returns
         results: Dict[str, Optional[float]] = {}
-        for key, days in [("1m", 30), ("3m", 90), ("6m", 182), ("1y", 365)]:
+        for key, days in _BM_PERIODS:
             cutoff = now - timedelta(days=days)
             subset = hist[hist.index >= cutoff]
             if len(subset) < 2:
@@ -294,7 +296,7 @@ def _fetch_benchmark_returns(yf_symbol: str) -> Dict[str, Optional[float]]:
 
 @router.get("/benchmark")
 def get_benchmark():
-    """Return Nifty 50 and Nifty Midcap returns for 1m/3m/6m/1y.
+    """Return all benchmark returns for 1m/3m/6m/1y/3y/5y/10y.
 
     Cached for 1 hour. Used by the frontend to compute alpha vs benchmark
     and evaluate the 12% minimum hurdle rate.
@@ -313,7 +315,8 @@ def get_benchmark():
             try:
                 returns = future.result(timeout=30)
             except Exception:
-                returns = {"1m": None, "3m": None, "6m": None, "1y": None}
+                returns = {"1m": None, "3m": None, "6m": None, "1y": None,
+                           "3y": None, "5y": None, "10y": None}
             data[sym] = {"label": label, "returns": returns}
 
     _benchmark_cache = {"data": data, "ts": now}

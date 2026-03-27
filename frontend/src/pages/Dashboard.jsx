@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 
 import Navbar from '../components/Navbar';
@@ -84,6 +84,22 @@ export default function Dashboard() {
   // Live price sync state
   const [syncing, setSyncing] = useState(false);
 
+  // Sticky filter bar — shows when the Portfolio Lens scrolls out of view
+  const lensRef    = useRef(null); // watches pie-chart grid for IntersectionObserver
+  const lensTopRef = useRef(null); // marks top of the whole card — used for scroll-back
+  const [lensVisible, setLensVisible] = useState(true);
+
+  useEffect(() => {
+    const el = lensRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setLensVisible(entry.isIntersecting),
+      { threshold: 0, rootMargin: '-56px 0px 0px 0px' } // account for navbar height
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const invalidate = useInvalidate();
 
   const { data: summary, isLoading: summaryLoading } = useSummary();
@@ -145,7 +161,7 @@ export default function Dashboard() {
     if (!holdings?.length) return [];
     let rows = holdings;
     if (globalAssetFilter !== 'ALL') rows = rows.filter(h => getAssetClass(h) === globalAssetFilter);
-    if (globalSectorFilter !== 'ALL') rows = rows.filter(h => (h.sector || 'Other') === globalSectorFilter);
+    if (globalSectorFilter !== 'ALL') rows = rows.filter(h => normSector(h.sector || 'Other') === globalSectorFilter);
     return rows;
   }, [holdings, globalAssetFilter, globalSectorFilter]);
 
@@ -207,6 +223,85 @@ export default function Dashboard() {
         generating={streaming}
       />
 
+      {/* ── Sticky Portfolio Lens bar — slides in when the main lens scrolls out ── */}
+      <div
+        className={`fixed top-14 left-0 right-0 z-40 transition-all duration-300 ease-in-out
+          ${lensVisible ? '-translate-y-full opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'}`}
+      >
+        <div className="bg-slate-900/95 backdrop-blur-md border-b border-slate-700/80 shadow-xl px-4 py-2">
+          <div className="max-w-screen-2xl mx-auto flex flex-wrap items-center gap-2">
+
+            {/* Label */}
+            <span className="text-[10px] text-slate-500 uppercase tracking-widest font-semibold shrink-0 pr-1">
+              🎯 Lens
+            </span>
+
+            {/* Asset class pills */}
+            {[
+              { val: 'ALL',           label: 'All' },
+              { val: 'Equity',        label: '🏦 Equity' },
+              { val: 'Mutual Fund',   label: '📋 MF' },
+              { val: 'Gold',          label: '🥇 Gold' },
+              { val: 'International', label: '🌍 Intl' },
+            ].map(({ val, label }) => (
+              <button
+                key={val}
+                onClick={() => handleGlobalAssetFilterChange(val)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition border ${
+                  globalAssetFilter === val
+                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+
+            {/* Divider */}
+            <span className="text-slate-700 text-sm">|</span>
+
+            {/* Sector dropdown */}
+            <select
+              value={globalSectorFilter}
+              onChange={e => setGlobalSectorFilter(e.target.value)}
+              className="bg-slate-800 border border-slate-700 text-xs text-slate-300 rounded-lg px-2 py-1 cursor-pointer hover:border-slate-500 transition focus:outline-none focus:ring-1 focus:ring-emerald-500"
+            >
+              <option value="ALL">Sector: All</option>
+              {allLevel2Data.map(s => (
+                <option key={s.sector} value={s.sector}>{s.sector}</option>
+              ))}
+            </select>
+
+            {/* Holdings count badge */}
+            {(globalAssetFilter !== 'ALL' || globalSectorFilter !== 'ALL') && (
+              <span className="text-[11px] text-slate-400 shrink-0">
+                <span className="text-emerald-400 font-semibold">{globallyFilteredHoldings.length}</span>
+                /{holdings?.length ?? 0} holdings
+              </span>
+            )}
+
+            {/* Clear all */}
+            {(globalAssetFilter !== 'ALL' || globalSectorFilter !== 'ALL') && (
+              <button
+                onClick={() => handleGlobalAssetFilterChange('ALL')}
+                className="text-[11px] text-slate-500 hover:text-red-400 border border-slate-700 hover:border-red-700/50 rounded-lg px-2 py-1 transition"
+              >
+                ✕ Clear
+              </button>
+            )}
+
+            {/* Spacer + scroll-to-top */}
+            <button
+              onClick={() => lensTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              className="ml-auto text-[11px] text-slate-500 hover:text-emerald-400 border border-slate-700 hover:border-emerald-700/50 rounded-lg px-2.5 py-1 transition shrink-0"
+              title="Scroll back to Portfolio Lens"
+            >
+              ↑ Full Lens
+            </button>
+          </div>
+        </div>
+      </div>
+
       <main className="max-w-screen-2xl mx-auto px-4 md:px-6 py-6 space-y-6">
 
         {/* Summary Cards */}
@@ -251,7 +346,7 @@ export default function Dashboard() {
         </div>
 
         {/* ── Global Allocation Filter — interactive charts affect entire dashboard ── */}
-        <div className="bg-slate-800/60 border border-slate-700/60 rounded-xl p-4">
+        <div ref={lensTopRef} className="bg-slate-800/60 border border-slate-700/60 rounded-xl p-4">
           {/* Header row */}
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
@@ -276,8 +371,8 @@ export default function Dashboard() {
             )}
           </div>
 
-          {/* Two charts side-by-side */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Two charts side-by-side — sticky bar triggers when this leaves viewport */}
+          <div ref={lensRef} className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Left: Asset Class donut — clicking sets globalAssetFilter */}
             <div>
               <p className="text-[10px] text-slate-500 uppercase tracking-wider font-medium mb-1 text-center">

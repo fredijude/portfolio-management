@@ -19,10 +19,13 @@ const BUCKETS = [
 
 const normSector = (s) => (s || 'Other').replace(/\s+ETF$/i, '').trim();
 const PERIODS = [
-  { key: '1m', label: '1M' },
-  { key: '3m', label: '3M' },
-  { key: '6m', label: '6M' },
-  { key: '1y', label: '1Y' },
+  { key: '1m',  label: '1M'  },
+  { key: '3m',  label: '3M'  },
+  { key: '6m',  label: '6M'  },
+  { key: '1y',  label: '1Y'  },
+  { key: '3y',  label: '3Y'  },
+  { key: '5y',  label: '5Y'  },
+  { key: '10y', label: '10Y' },
 ];
 const HURDLE = 12;          // minimum annual return target (%)
 const NIFTY_KEY = '^NSEI';  // primary benchmark key in the backend response
@@ -40,9 +43,16 @@ const BENCHMARKS = [
 // Annualise a period return to a 1Y equivalent for hurdle comparison
 function annualise(ret, key) {
   if (ret == null) return null;
-  const months = { '1m': 1, '3m': 3, '6m': 6, '1y': 12 }[key];
+  const months = { '1m': 1, '3m': 3, '6m': 6, '1y': 12, '3y': 36, '5y': 60, '10y': 120 }[key];
   if (!months) return ret;
   return ((1 + ret / 100) ** (12 / months) - 1) * 100;
+}
+
+// Cumulative hurdle return for a given period key (12% p.a. compounded)
+function hurdleForPeriod(key) {
+  const months = { '1m': 1, '3m': 3, '6m': 6, '1y': 12, '3y': 36, '5y': 60, '10y': 120 }[key];
+  if (!months) return null;
+  return (Math.pow(1 + 0.12, months / 12) - 1) * 100;
 }
 
 // Signal thresholds
@@ -344,17 +354,16 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
   const benchLabel    = benchMeta.label;
   const benchColor    = benchMeta.color;
 
-  // ── Corpus Projection — historic + projected (uses full-portfolio corpus) ────
+  // ── Corpus Projection — historic + projected (uses FILTERED corpus from m) ──
   const projection = useMemo(() => {
-    const corpusBase = allHoldings.length
-      ? (summary?.total_current ?? allHoldings.reduce((s, h) => s + h.current_value, 0))
-      : (summary?.total_current ?? 0);
+    // Use m.totalCurrent so the chart reacts to the Portfolio Lens filter
+    const corpusBase = m?.totalCurrent ?? 0;
     if (!corpusBase || corpusBase <= 0) return null;
 
     // 1Y CAGR estimate from weighted portfolio returns (fall back to all-time P&L %)
     let cagr = m?.portMprGlobal?.['1y'];
     if (cagr == null) {
-      const inv = summary?.total_invested ?? allHoldings.reduce((s, h) => s + h.invested_value, 0);
+      const inv = m?.totalInvested ?? 0;
       cagr = inv > 0 ? ((corpusBase - inv) / inv) * 100 : null;
     }
 
@@ -410,7 +419,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     const gap            = cagr != null ? (cagr - hurdleCagr).toFixed(1) : null;
 
     return { rows, cagr, corpusBase, finalPortfolio, finalHurdle, onTrack, gap };
-  }, [allHoldings, summary, m, benchReturns, goalYear]);
+  }, [m, benchReturns, goalYear]);
 
   // ── Per-holding signal engine ─────────────────────────────────────────────
   const signals = useMemo(() => {
@@ -549,7 +558,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
               {PERIODS.map(({ key, label }) => {
                 const portRet   = m.portMprGlobal?.[key] ?? null;
                 const benchRet  = benchReturns[key] ?? null;
-                const hurdleRet = { '1m': HURDLE / 12, '3m': HURDLE / 4, '6m': HURDLE / 2, '1y': HURDLE }[key];
+                const hurdleRet = hurdleForPeriod(key);
                 const alpha     = portRet != null && benchRet != null ? portRet - benchRet : null;
                 const vsHurdle  = portRet != null ? portRet - hurdleRet : null;
                 const alphaGood = alpha != null && alpha >= 0;
@@ -708,7 +717,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         <h3 className="text-slate-300 text-sm font-semibold mb-3">
           📈 Returns — Weighted Average
         </h3>
-        <div className="grid grid-cols-4 gap-3">
+        <div className="grid grid-cols-4 sm:grid-cols-7 gap-3">
           {PERIODS.map(({ key, label }) => (
             <div key={key} className="text-center bg-slate-900/50 rounded-lg p-3 border border-slate-700/50">
               <div className="text-slate-500 text-[10px] mb-1 uppercase tracking-wide">{label}</div>
@@ -815,7 +824,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
             </thead>
             <tbody className="divide-y divide-slate-700/30">
               {sortedHoldings.length === 0 ? (
-                <tr><td colSpan={10} className="px-3 py-8 text-center text-slate-500 text-xs">No holdings match the current filters.</td></tr>
+                <tr><td colSpan={13} className="px-3 py-8 text-center text-slate-500 text-xs">No holdings match the current filters.</td></tr>
               ) : sortedHoldings.map(h => (
                 <HoldingsPerfRow
                   key={h.symbol}

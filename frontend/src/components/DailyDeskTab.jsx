@@ -5,8 +5,119 @@ import ActionBadge from './ActionBadge';
 // ── Formatters ──────────────────────────────────────────────────────────────
 const fmtINR  = (n) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(n ?? 0);
 const fmtPx   = (n) => n != null ? `₹${fmtINR(n)}` : '—';
+const fmtPct  = (n) => n != null ? `${n >= 0 ? '+' : ''}${n.toFixed(2)}%` : '—';
 const PERIODS  = ['1d', '1w', '1m', '3m', '6m', '1y', '3y', '5y', '10y'];
 const TYPE_COLOR = { STOCK: 'bg-blue-900/60 text-blue-300', ETF: 'bg-purple-900/60 text-purple-300', MF: 'bg-amber-900/60 text-amber-300' };
+
+// ── Signal engine ───────────────────────────────────────────────────────────
+const HURDLE = 12; // % annualised
+
+function computeSignal(h, mprReturns, benchmarkReturns) {
+  // mprReturns: { '1m', '3m', '6m', '1y' } for this holding
+  // benchmarkReturns: { '1m', '3m', '6m', '1y' } for Nifty
+  const ret1y  = mprReturns?.['1y']  ?? null;
+  const bm1y   = benchmarkReturns?.['1y'] ?? null;
+  const alpha1y = (ret1y != null && bm1y != null) ? ret1y - bm1y : null;
+
+  const high = h.w52_high ?? null;
+  const low  = h.w52_low  ?? null;
+  const ltp  = h.ltp      ?? 0;
+  const rangePos = h.range_position ?? ((high != null && low != null && high > low)
+    ? (ltp - low) / (high - low) : null);
+
+  let signal;
+  if (alpha1y != null && alpha1y < -10) {
+    signal = 'EXIT';
+  } else if (rangePos != null && rangePos > 0.85 && (h.net_change_pct ?? 0) > 50) {
+    signal = 'EXIT';
+  } else if (alpha1y != null && alpha1y < -5) {
+    signal = 'TRIM';
+  } else if (rangePos != null && rangePos > 0.75 && (h.net_change_pct ?? 0) > 30) {
+    signal = 'TRIM';
+  } else if (alpha1y != null && alpha1y > 5 && rangePos != null && rangePos < 0.30) {
+    signal = 'ACCUMULATE';
+  } else {
+    signal = 'HOLD';
+  }
+
+  const CFG = {
+    EXIT:       { label: '🚪 EXIT',  bg: 'bg-red-900/50',    text: 'text-red-300',     border: 'border-red-700/60'     },
+    TRIM:       { label: '✂️ TRIM',  bg: 'bg-amber-900/40',  text: 'text-amber-300',   border: 'border-amber-700/60'   },
+    HOLD:       { label: '🔒 HOLD',  bg: 'bg-slate-700/60',  text: 'text-slate-300',   border: 'border-slate-600/60'   },
+    ACCUMULATE: { label: '➕ ACCUM', bg: 'bg-emerald-900/50', text: 'text-emerald-300', border: 'border-emerald-700/60' },
+  };
+  return { signal, alpha1y, rangePos, ...CFG[signal] };
+}
+
+// ── Benchmark vs Hurdle Strip ────────────────────────────────────────────────
+function BenchmarkStrip({ enriched, benchmarkReturns, multiPeriodReturns }) {
+  const STRIP_PERIODS = [
+    { key: '1m', label: '1M', hurdle: HURDLE / 12 },
+    { key: '3m', label: '3M', hurdle: HURDLE / 4  },
+    { key: '6m', label: '6M', hurdle: HURDLE / 2  },
+    { key: '1y', label: '1Y', hurdle: HURDLE       },
+  ];
+
+  // Compute portfolio-weighted average returns for each period
+  const totalValue = enriched.reduce((s, h) => s + (h.current_value ?? 0), 0);
+  const portReturns = useMemo(() => {
+    const res = {};
+    for (const { key } of STRIP_PERIODS) {
+      let weightedSum = 0, totalWt = 0;
+      for (const r of multiPeriodReturns) {
+        const ret = r.returns?.[key] ?? null;
+        const h   = enriched.find(e => e.symbol === r.symbol || e.id === r.holding_id);
+        if (ret == null || !h) continue;
+        const wt = (h.current_value ?? 0) / (totalValue || 1);
+        weightedSum += ret * wt;
+        totalWt += wt;
+      }
+      res[key] = totalWt > 0 ? weightedSum / totalWt : null;
+    }
+    return res;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enriched, multiPeriodReturns, totalValue]);
+
+  const bm = benchmarkReturns?.returns ?? benchmarkReturns ?? {};
+
+  return (
+    <div className="bg-slate-800/60 border border-slate-700/60 rounded-xl p-4">
+      <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
+        📊 Portfolio vs Nifty 50 vs 12% Hurdle
+      </p>
+      <div className="grid grid-cols-4 gap-3">
+        {STRIP_PERIODS.map(({ key, label, hurdle }) => {
+          const port   = portReturns[key];
+          const bmRet  = bm[key] ?? null;
+          const alpha  = (port != null && bmRet != null) ? port - bmRet : null;
+          const beatHurdle = port != null ? port >= hurdle : null;
+          return (
+            <div key={key} className="bg-slate-900/60 border border-slate-700/40 rounded-lg p-3 text-center">
+              <p className="text-[11px] text-slate-500 mb-1.5 font-medium">{label}</p>
+              <p className={`text-lg font-bold ${port == null ? 'text-slate-600' : port >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                {port != null ? `${port >= 0 ? '+' : ''}${port.toFixed(1)}%` : '—'}
+              </p>
+              {bmRet != null && (
+                <p className="text-[10px] text-slate-500 mt-1">Nifty {bmRet >= 0 ? '+' : ''}{bmRet.toFixed(1)}%</p>
+              )}
+              {alpha != null && (
+                <p className={`text-xs font-semibold mt-0.5 ${alpha >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                  α {alpha >= 0 ? '+' : ''}{alpha.toFixed(1)}% {alpha >= 0 ? '▲' : '▼'}
+                </p>
+              )}
+              {beatHurdle != null && (
+                <span className={`text-[10px] px-1.5 py-0.5 rounded mt-1.5 inline-block font-medium
+                  ${beatHurdle ? 'bg-emerald-900/60 text-emerald-400' : 'bg-red-900/40 text-red-400'}`}>
+                  {beatHurdle ? `✓ >${hurdle.toFixed(0)}%` : `✗ <${hurdle.toFixed(0)}%`}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 // ── Small helpers ────────────────────────────────────────────────────────────
 function PctPill({ val }) {
@@ -77,62 +188,130 @@ function calcSuggestion(holding, sugg, totalValue) {
 }
 
 // ── Expanded detail row ──────────────────────────────────────────────────────
-function ExpandedDetail({ h, colCount, onOpenAIPanel }) {
-  const fmtNum = (n) => n != null ? n.toLocaleString('en-IN') : '—';
+function ExpandedDetail({ h, colCount, onOpenAIPanel, benchmarkReturns }) {
+  const [aiTab, setAiTab] = useState('Overview');
+  const AI_TABS = ['Overview', 'Fundamentals', 'Technical', 'Risk', 'SWOT', 'Strategy'];
+  const sig = h.signalData;
+  const mpr = h.returns ?? {};
+  const bm  = benchmarkReturns?.returns ?? benchmarkReturns ?? {};
+  const hurdleMap = { '1m': HURDLE / 12, '3m': HURDLE / 4, '6m': HURDLE / 2, '1y': HURDLE };
+  const MPR_PERIODS = ['1m', '3m', '6m', '1y'];
+
   return (
     <tr className="bg-slate-900/80 border-b border-slate-700">
-      <td colSpan={colCount} className="px-4 py-4">
-        {/* Key metrics strip */}
-        <div className="flex flex-wrap gap-x-6 gap-y-2 mb-4 pb-3 border-b border-slate-700/60">
-          {[
-            { label: 'Qty',       val: fmtNum(h.quantity) },
-            { label: 'Avg Price', val: fmtPx(h.avg_cost) },
-            { label: 'Wt %',      val: h.portfolio_weight != null ? `${h.portfolio_weight.toFixed(2)}%` : '—' },
-            { label: '1D Ret',    val: h.returns?.['1d'] != null ? `${h.returns['1d'] >= 0 ? '+' : ''}${h.returns['1d'].toFixed(2)}%` : '—', color: h.returns?.['1d'] >= 0 ? 'text-emerald-400' : 'text-red-400' },
-          ].map(({ label, val, color }) => (
-            <div key={label} className="flex flex-col">
-              <span className="text-[10px] text-slate-500 uppercase tracking-wider">{label}</span>
-              <span className={`text-xs font-medium mt-0.5 ${color ?? 'text-slate-300'}`}>{val}</span>
+      <td colSpan={colCount} className="px-5 py-5">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+          {/* ── LEFT: Performance Intelligence ── */}
+          <div className="border-r border-slate-700/40 pr-6 space-y-4">
+            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">📊 Performance Intelligence</p>
+
+            {/* Signal badge */}
+            {sig && (
+              <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold ${sig.bg} ${sig.text} ${sig.border}`}>
+                {sig.label}
+                {sig.alpha1y != null && (
+                  <span className="opacity-70">· Alpha 1Y: {sig.alpha1y >= 0 ? '+' : ''}{sig.alpha1y.toFixed(1)}%</span>
+                )}
+              </div>
+            )}
+
+            {/* 52-Week Range */}
+            {h.w52_high != null && h.w52_low != null && (
+              <div>
+                <p className="text-[11px] text-slate-500 mb-1.5">52-Week Range</p>
+                <RangeBar low={h.w52_low} high={h.w52_high} position={h.range_position} />
+              </div>
+            )}
+
+            {/* Period returns vs benchmark vs hurdle */}
+            <div>
+              <p className="text-[11px] text-slate-500 mb-2">Period Returns vs Benchmark &amp; Hurdle</p>
+              <div className="grid grid-cols-4 gap-1.5">
+                {MPR_PERIODS.map(p => {
+                  const ret   = mpr[p] ?? null;
+                  const bmRet = bm[p]  ?? null;
+                  const alpha = (ret != null && bmRet != null) ? ret - bmRet : null;
+                  const hurdle = hurdleMap[p];
+                  const beatHurdle = ret != null ? ret >= hurdle : null;
+                  return (
+                    <div key={p} className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-2 text-center">
+                      <p className="text-[10px] text-slate-500 mb-1">{p.toUpperCase()}</p>
+                      <p className={`text-sm font-bold ${ret == null ? 'text-slate-600' : ret >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {ret != null ? `${ret >= 0 ? '+' : ''}${ret.toFixed(1)}%` : '—'}
+                      </p>
+                      {bmRet != null && <p className="text-[10px] text-slate-500 mt-0.5">Nifty {bmRet >= 0 ? '+' : ''}{bmRet.toFixed(1)}%</p>}
+                      {alpha != null && (
+                        <p className={`text-[10px] font-medium mt-0.5 ${alpha >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                          α {alpha >= 0 ? '+' : ''}{alpha.toFixed(1)}%
+                        </p>
+                      )}
+                      {beatHurdle != null && (
+                        <span className={`text-[9px] px-1 py-0.5 rounded mt-1 inline-block ${beatHurdle ? 'bg-emerald-900/60 text-emerald-400' : 'bg-red-900/40 text-red-400'}`}>
+                          {beatHurdle ? `✓ >${hurdle.toFixed(0)}%` : `✗ <${hurdle.toFixed(0)}%`}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          ))}
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Multi-period returns pills */}
-          <div>
-            <div className="text-xs text-slate-400 font-medium mb-2 uppercase tracking-wide">Multi-Period Returns</div>
-            <div className="flex flex-wrap gap-2">
-              {PERIODS.map(p => {
-                const val = h.returns?.[p];
-                const pos = val != null && val >= 0;
-                return (
-                  <div key={p} className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium
-                    ${val == null ? 'border-slate-700 text-slate-600 bg-slate-800/50'
-                      : pos ? 'border-emerald-800 text-emerald-400 bg-emerald-950/50'
-                             : 'border-red-800 text-red-400 bg-red-950/50'}`}>
-                    <div className="text-[10px] text-slate-500 font-normal">{p.toUpperCase()}</div>
-                    {val != null ? `${pos ? '+' : ''}${val.toFixed(2)}%` : '—'}
-                  </div>
-                );
-              })}
+
+            {/* Cost strip */}
+            <div className="flex flex-wrap gap-x-5 gap-y-2 pt-2 border-t border-slate-700/40">
+              {[
+                { label: 'Avg Cost', val: fmtPx(h.avg_cost) },
+                { label: 'Qty',      val: (h.quantity ?? 0).toLocaleString('en-IN') },
+                { label: 'Invested', val: fmtPx(h.invested_value) },
+                { label: 'Current',  val: fmtPx(h.current_value) },
+                { label: 'P&L',      val: fmtPct(h.net_change_pct), color: (h.net_change_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400' },
+                { label: 'Wt %',     val: h.portfolio_weight != null ? `${h.portfolio_weight.toFixed(2)}%` : '—' },
+              ].map(({ label, val, color }) => (
+                <div key={label} className="flex flex-col">
+                  <span className="text-[10px] text-slate-500 uppercase tracking-wider">{label}</span>
+                  <span className={`text-xs font-medium mt-0.5 ${color ?? 'text-slate-300'}`}>{val}</span>
+                </div>
+              ))}
             </div>
           </div>
-          {/* AI reasoning */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <div className="text-xs text-slate-400 font-medium uppercase tracking-wide">AI Analysis</div>
+
+          {/* ── RIGHT: AI Research ── */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">🤖 AI Research</p>
               {onOpenAIPanel && (
                 <button
                   onClick={(e) => { e.stopPropagation(); onOpenAIPanel(h); }}
-                  className="flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:text-emerald-300 transition px-2 py-1 rounded-lg hover:bg-emerald-900/30 border border-emerald-800/50 hover:border-emerald-600"
+                  className="flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:text-emerald-300 transition px-2 py-1 rounded-lg hover:bg-emerald-900/30 border border-emerald-800/50"
                 >
-                  AI Deep Dive <ExternalLink size={10} />
+                  Full Deep Dive <ExternalLink size={10} />
                 </button>
               )}
             </div>
-            {h.sugg?.reasoning
-              ? <p className="text-sm text-slate-300 leading-relaxed">{h.sugg.reasoning}</p>
-              : <p className="text-xs text-slate-600 italic">No AI insight — click "Generate AI Insights" in the navbar to populate.</p>
-            }
+            {h.sugg ? (
+              <>
+                <div className="flex flex-wrap gap-1">
+                  {AI_TABS.map(t => (
+                    <button key={t} onClick={(e) => { e.stopPropagation(); setAiTab(t); }}
+                      className={`text-xs px-2.5 py-1 rounded-md transition ${aiTab === t ? 'bg-emerald-700 text-white' : 'bg-slate-700 text-slate-400 hover:bg-slate-600'}`}>
+                      {t}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-xs text-slate-300 leading-relaxed">
+                  {aiTab === 'Overview'     && <p>{h.sugg.reasoning || <span className="text-slate-500 italic">No reasoning available.</span>}</p>}
+                  {aiTab === 'Fundamentals' && <p>{h.sugg.fundamental_analysis || <span className="text-slate-500 italic">Run AI analysis for fundamentals.</span>}</p>}
+                  {aiTab === 'Technical'    && <p>{h.sugg.technical_outlook || <span className="text-slate-500 italic">Run AI analysis for technical outlook.</span>}</p>}
+                  {aiTab === 'Risk'         && <p>{h.sugg.risk_assessment || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>}
+                  {aiTab === 'SWOT'         && <p className="text-slate-500 italic">SWOT available in the full deep-dive panel.</p>}
+                  {aiTab === 'Strategy'     && <p className="text-slate-500 italic">Strategy available in the full deep-dive panel.</p>}
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-slate-600 italic pt-4">
+                No AI insight — click <span className="text-emerald-400 not-italic font-medium">Generate AI Insights</span> in the navbar to populate.
+              </p>
+            )}
           </div>
         </div>
       </td>
@@ -145,9 +324,10 @@ function DeskRow({ h, expanded, onToggle, view }) {
   const sugg       = h.sugg;
   const action     = sugg?.action ?? 'HOLD';
   const confidence = sugg?.confidence ?? null;
-  const sig        = h.suggestion;
+  const tradeSig   = h.tradeSuggestion;
   const pctFromHigh = h.pct_from_high;
   const bgClass    = expanded ? 'bg-slate-800/80' : '';
+  const sig        = h.signalData;       // EXIT / TRIM / HOLD / ACCUMULATE
 
   return (
     <tr
@@ -172,8 +352,20 @@ function DeskRow({ h, expanded, onToggle, view }) {
         </span>
       </td>
       <td className="px-3 py-2.5 text-slate-200 text-xs font-medium">{fmtPx(h.ltp)}</td>
-      {/* Daily change — today's intraday move */}
+      {/* Daily change */}
       <td className="px-3 py-2.5"><PctPill val={h.daily_change_pct} /></td>
+      {/* Signal */}
+      <td className="px-3 py-2.5">
+        {sig ? (
+          <span className={`text-[10px] px-2 py-0.5 rounded border font-semibold ${sig.bg} ${sig.text} ${sig.border}`}>
+            {sig.label}
+          </span>
+        ) : <span className="text-slate-600 text-xs">—</span>}
+      </td>
+      {/* Alpha 1Y */}
+      <td className={`px-3 py-2.5 text-xs font-medium ${!sig || sig.alpha1y == null ? 'text-slate-600' : sig.alpha1y >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+        {sig?.alpha1y != null ? `${sig.alpha1y >= 0 ? '+' : ''}${sig.alpha1y.toFixed(1)}%` : '—'}
+      </td>
       {/* Portfolio weight */}
       <td className="px-3 py-2.5 text-slate-300 text-xs">
         {h.portfolio_weight != null ? `${h.portfolio_weight.toFixed(2)}%` : '—'}
@@ -210,9 +402,9 @@ function DeskRow({ h, expanded, onToggle, view }) {
           : <span className="text-slate-600 text-xs">—</span>}
       </td>
       <td className="px-3 py-2.5 whitespace-nowrap">
-        {sig ? (
-          <span className={`text-xs font-medium ${sig.type === 'BUY' ? 'text-emerald-400' : 'text-red-400'}`}>
-            {sig.type}{' '}{sig.qty != null ? `${sig.qty} units` : `₹${fmtINR(sig.amount)}`}
+        {tradeSig ? (
+          <span className={`text-xs font-medium ${tradeSig.type === 'BUY' ? 'text-emerald-400' : 'text-red-400'}`}>
+            {tradeSig.type}{' '}{tradeSig.qty != null ? `${tradeSig.qty} units` : `₹${fmtINR(tradeSig.amount)}`}
           </span>
         ) : <span className="text-slate-600 text-xs">—</span>}
       </td>
@@ -221,10 +413,19 @@ function DeskRow({ h, expanded, onToggle, view }) {
 }
 
 // ── Main export ──────────────────────────────────────────────────────────────
-export default function DailyDeskTab({ holdings = [], streamedSuggestions = [], summary = null, multiPeriodReturns = [], mprLoading = false, onOpenAIPanel, onSyncLive, syncing = false }) {
+export default function DailyDeskTab({
+  holdings = [],
+  streamedSuggestions = [],
+  summary = null,
+  multiPeriodReturns = [],
+  mprLoading = false,
+  onOpenAIPanel,
+  onSyncLive,
+  syncing = false,
+  benchmark = null,          // { returns: { '1m','3m','6m','1y' } } — Nifty 50
+}) {
   const [search, setSearch]             = useState('');
   const [actionFilter, setActionFilter] = useState('ALL');
-  const [assetFilter, setAssetFilter]   = useState('ALL');   // ALL | STOCK | ETF | GOLD | MF
   const [sectorFilter, setSectorFilter] = useState('ALL');
   const [sortConfig, setSortConfig]     = useState({ key: 'pct_from_high', direction: 'asc' });
   const [expandedId, setExpandedId]     = useState(null);
@@ -246,21 +447,25 @@ export default function DailyDeskTab({ holdings = [], streamedSuggestions = [], 
     summary?.current_value ?? holdings.reduce((s, h) => s + h.current_value, 0),
     [summary, holdings]);
 
+  const bmReturns = benchmark?.returns ?? benchmark ?? null;
+
   const enriched = useMemo(() => holdings.map(h => {
     const sugg   = suggMap[h.id];
     const mpr    = mprMap[h.symbol] ?? {};
-    return {
+    const returns = mpr.returns ?? {};
+    const partialH = {
       ...h,
       sugg,
-      returns:       mpr.returns      ?? {},
-      w52_high:      mpr.w52_high     ?? null,
-      w52_low:       mpr.w52_low      ?? null,
-      pct_from_high: mpr.pct_from_high ?? null,
-      pct_from_low:  mpr.pct_from_low  ?? null,
+      returns,
+      w52_high:       mpr.w52_high      ?? null,
+      w52_low:        mpr.w52_low       ?? null,
+      pct_from_high:  mpr.pct_from_high ?? null,
+      pct_from_low:   mpr.pct_from_low  ?? null,
       range_position: mpr.range_position ?? null,
-      suggestion:    calcSuggestion(h, sugg, totalValue),
+      tradeSuggestion: calcSuggestion(h, sugg, totalValue),
     };
-  }), [holdings, suggMap, mprMap, totalValue]);
+    return { ...partialH, signalData: computeSignal(partialH, returns, bmReturns) };
+  }), [holdings, suggMap, mprMap, totalValue, bmReturns]);
 
   // Normalise sector name: "IT ETF" → "IT", "Gold ETF" → "Gold", etc.
   const normSector = (s) => (s || 'Other').replace(/\s+ETF$/i, '').trim();
@@ -286,16 +491,6 @@ export default function DailyDeskTab({ holdings = [], streamedSuggestions = [], 
         (r.sector || '').toLowerCase().includes(q));
     }
 
-    // Asset class filter
-    if (assetFilter !== 'ALL') {
-      if (assetFilter === 'GOLD')
-        rows = rows.filter(r => isGold(r));
-      else if (assetFilter === 'ETF')
-        rows = rows.filter(r => r.asset_type === 'ETF' && !isGold(r));
-      else
-        rows = rows.filter(r => r.asset_type === assetFilter);
-    }
-
     // Sector filter (normalised: "IT ETF" matches the "IT" chip)
     if (sectorFilter !== 'ALL')
       rows = rows.filter(r => normSector(r.sector) === sectorFilter);
@@ -305,7 +500,7 @@ export default function DailyDeskTab({ holdings = [], streamedSuggestions = [], 
       rows = rows.filter(r => (r.sugg?.action ?? 'HOLD') === actionFilter);
 
     return rows;
-  }, [enriched, search, assetFilter, sectorFilter, actionFilter]);
+  }, [enriched, search, sectorFilter, actionFilter]);
 
   const sorted = useMemo(() => {
     const rows = [...filtered];
@@ -342,11 +537,20 @@ export default function DailyDeskTab({ holdings = [], streamedSuggestions = [], 
   }, [enriched]);
 
   // Dynamic column count for colSpan in expanded row
-  // Columns: Symbol, Type, LTP, Day Chg, Wt% = 5 fixed + view-specific + Action, Conf, Trade = 3 tail
-  const colCount = view === 'overview' ? 10 : (5 + PERIODS.length + 3);
+  // Fixed cols: Symbol, Type, LTP, Day Chg, Signal, Alpha 1Y, Wt% = 7
+  // View-specific: overview → 52W Range + % from High = 2; returns → PERIODS.length
+  // Tail: Action, Conf, Trade = 3
+  const colCount = view === 'overview' ? 12 : (7 + PERIODS.length + 3);
 
   return (
     <div className="space-y-4">
+      {/* ── Benchmark vs Hurdle Strip ── */}
+      <BenchmarkStrip
+        enriched={enriched}
+        benchmarkReturns={benchmark}
+        multiPeriodReturns={multiPeriodReturns}
+      />
+
       {/* ── Controls row ── */}
       <div className="flex flex-wrap items-center gap-3">
         <input
@@ -409,41 +613,6 @@ export default function DailyDeskTab({ holdings = [], streamedSuggestions = [], 
         )}
       </div>
 
-      {/* ── Asset class filter row ── */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[11px] text-slate-500 font-medium uppercase tracking-wider mr-1">Class:</span>
-        {[
-          ['ALL',   'All'],
-          ['STOCK', '📈 Stocks'],
-          ['ETF',   '🏦 ETFs'],
-          ['GOLD',  '🥇 Gold'],
-          ['MF',    '🏛️ MFs'],
-        ].map(([val, label]) => (
-          <button
-            key={val}
-            onClick={() => { setAssetFilter(val); setSectorFilter('ALL'); }}
-            className={`text-xs px-3 py-1.5 rounded-full font-medium transition border
-              ${assetFilter === val
-                ? val === 'GOLD'  ? 'bg-yellow-700/60 border-yellow-500 text-yellow-200'
-                  : val === 'MF'  ? 'bg-amber-700/60 border-amber-500 text-amber-200'
-                  : val === 'ETF' ? 'bg-purple-700/60 border-purple-500 text-purple-200'
-                  : val === 'STOCK'? 'bg-blue-700/60 border-blue-500 text-blue-200'
-                  : 'bg-slate-600 border-slate-500 text-white'
-                : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200'}`}
-          >
-            {label}
-          </button>
-        ))}
-        {(assetFilter !== 'ALL' || sectorFilter !== 'ALL') && (
-          <button
-            onClick={() => { setAssetFilter('ALL'); setSectorFilter('ALL'); }}
-            className="text-[11px] text-slate-500 hover:text-slate-300 ml-auto flex items-center gap-1 transition"
-          >
-            <span>✕</span> Clear filters
-          </button>
-        )}
-      </div>
-
       {/* ── Sector filter row (dynamic chips from data) ── */}
       {allSectors.length > 1 && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -478,11 +647,13 @@ export default function DailyDeskTab({ holdings = [], streamedSuggestions = [], 
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-slate-800 border-b border-slate-700">
-              <Th label="Symbol"   col="symbol"         sortConfig={sortConfig} onSort={handleSort} sticky />
-              <Th label="Type"     col="asset_type"     sortConfig={sortConfig} onSort={handleSort} />
-              <Th label="LTP"      col="ltp"              sortConfig={sortConfig} onSort={handleSort} />
-              <Th label="Day Chg"  col="daily_change_pct" sortConfig={sortConfig} onSort={handleSort} />
-              <Th label="Wt %"     col="portfolio_weight"  sortConfig={sortConfig} onSort={handleSort} />
+              <Th label="Symbol"    col="symbol"           sortConfig={sortConfig} onSort={handleSort} sticky />
+              <Th label="Type"      col="asset_type"       sortConfig={sortConfig} onSort={handleSort} />
+              <Th label="LTP"       col="ltp"              sortConfig={sortConfig} onSort={handleSort} />
+              <Th label="Day Chg"   col="daily_change_pct" sortConfig={sortConfig} onSort={handleSort} />
+              <Th label="Signal"    col={null}             sortConfig={sortConfig} onSort={handleSort} />
+              <Th label="Alpha 1Y"  col={null}             sortConfig={sortConfig} onSort={handleSort} />
+              <Th label="Wt %"      col="portfolio_weight" sortConfig={sortConfig} onSort={handleSort} />
               {view === 'overview' ? (
                 <>
                   <Th label="52W Range (Low → High)" col={null} sortConfig={sortConfig} onSort={handleSort} />
@@ -516,7 +687,13 @@ export default function DailyDeskTab({ holdings = [], streamedSuggestions = [], 
                   onToggle={() => setExpandedId(isOpen ? null : rowId)}
                 />,
                 isOpen && (
-                  <ExpandedDetail key={`detail-${rowId}`} h={h} colCount={colCount} onOpenAIPanel={onOpenAIPanel} />
+                  <ExpandedDetail
+                    key={`detail-${rowId}`}
+                    h={h}
+                    colCount={colCount}
+                    onOpenAIPanel={onOpenAIPanel}
+                    benchmarkReturns={benchmark}
+                  />
                 ),
               ];
             })}

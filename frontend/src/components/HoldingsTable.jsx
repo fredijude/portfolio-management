@@ -22,33 +22,61 @@ const normSector = (s) => (s || 'Other').replace(/\s+ETF$/i, '').trim();
 const TABS = ['Overview', 'Fundamentals', 'Technical', 'Risk', 'SWOT', 'Strategy'];
 
 // ── Sortable column definitions ────────────────────────────────────────────
-// type: 'string' | 'number' | 'none'   fromMap: true → value comes from suggestionsMap
 const OVERVIEW_COLS = [
-  { label: '',          key: null,               type: 'none'   },
-  { label: 'Symbol',    key: 'symbol',           type: 'string' },
-  { label: 'Type',      key: 'asset_type',       type: 'string' },
-  { label: 'Sector',    key: 'sector',           type: 'string' },
-  { label: 'Qty',       key: 'quantity',         type: 'number' },
-  { label: 'Avg Cost',  key: 'avg_cost',         type: 'number' },
-  { label: 'LTP',       key: 'ltp',              type: 'number' },
-  { label: 'Invested',  key: 'invested_value',   type: 'number' },
-  { label: 'Current',   key: 'current_value',    type: 'number' },
-  { label: 'P&L',       key: 'pnl',              type: 'number' },
-  { label: '1D%',       key: 'daily_change_pct', type: 'number' },
-  { label: 'Wt %',      key: 'portfolio_weight', type: 'number' },
+  { label: '',         key: null,               type: 'none'   },
+  { label: 'Symbol',   key: 'symbol',           type: 'string' },
+  { label: 'Type',     key: 'asset_type',       type: 'string' },
+  { label: 'Sector',   key: 'sector',           type: 'string' },
+  { label: 'Signal',   key: '_signal',          type: 'string' },
+  { label: 'Alpha 1Y', key: '_alpha1y',         type: 'number' },
+  { label: 'LTP',      key: 'ltp',              type: 'number' },
+  { label: 'P&L',      key: 'pnl',              type: 'number' },
+  { label: '1D%',      key: 'daily_change_pct', type: 'number' },
+  { label: 'Wt %',     key: 'portfolio_weight', type: 'number' },
 ];
 
-const AIDIVE_COLS = [
-  { label: '',               key: null,               type: 'none'   },
-  { label: 'Symbol',         key: 'symbol',           type: 'string' },
-  { label: 'Type',           key: 'asset_type',       type: 'string' },
-  { label: 'Sector',         key: 'sector',           type: 'string' },
-  { label: 'P&L %',          key: 'net_change_pct',   type: 'number' },
-  { label: 'Wt %',           key: 'portfolio_weight', type: 'number' },
-  { label: 'Action',         key: 'action',           type: 'string', fromMap: true },
-  { label: 'Reasoning (AI)', key: null,               type: 'none'   },
-  { label: 'Conf',           key: 'confidence',       type: 'number', fromMap: true },
-];
+// ── Signal engine ──────────────────────────────────────────────────────────
+// Returns { signal, color, bg, label } for a holding given benchmark data
+const HURDLE = 12; // % annualised
+
+function computeSignal(h, mprMap, benchmarkReturns) {
+  const mpr = mprMap[h.id] || mprMap[h.symbol] || {};
+  const bm  = benchmarkReturns || {};
+
+  const ret1y  = mpr['1y']  ?? null;
+  const bm1y   = bm['1y']   ?? null;
+  const alpha1y = (ret1y != null && bm1y != null) ? ret1y - bm1y : null;
+
+  // 52-week range position (0 = at low, 1 = at high)
+  const high = h.week52_high ?? h.high_52w ?? null;
+  const low  = h.week52_low  ?? h.low_52w  ?? null;
+  const rangePos = (high != null && low != null && high > low)
+    ? (h.ltp - low) / (high - low)
+    : null;
+
+  let signal;
+  if (alpha1y != null && alpha1y < -10) {
+    signal = 'EXIT';
+  } else if (rangePos != null && rangePos > 0.85 && (h.net_change_pct ?? 0) > 50) {
+    signal = 'EXIT';
+  } else if (alpha1y != null && alpha1y < -5) {
+    signal = 'TRIM';
+  } else if (rangePos != null && rangePos > 0.75 && (h.net_change_pct ?? 0) > 30) {
+    signal = 'TRIM';
+  } else if (alpha1y != null && alpha1y > 5 && rangePos != null && rangePos < 0.30) {
+    signal = 'ACCUMULATE';
+  } else {
+    signal = 'HOLD';
+  }
+
+  const CFG = {
+    EXIT:       { label: '🚪 EXIT',   bg: 'bg-red-900/50',    text: 'text-red-300',     border: 'border-red-700/60'     },
+    TRIM:       { label: '✂️ TRIM',   bg: 'bg-amber-900/40',  text: 'text-amber-300',   border: 'border-amber-700/60'   },
+    HOLD:       { label: '🔒 HOLD',   bg: 'bg-slate-700/60',  text: 'text-slate-300',   border: 'border-slate-600/60'   },
+    ACCUMULATE: { label: '➕ ACCUM',  bg: 'bg-emerald-900/50', text: 'text-emerald-300', border: 'border-emerald-700/60' },
+  };
+  return { signal, alpha1y, rangePos, ...CFG[signal] };
+}
 
 // ── SortIcon ───────────────────────────────────────────────────────────────
 // Shows a neutral double-arrow when the column is not the active sort key,
@@ -221,108 +249,187 @@ function StrategyPanel({ suggestion, holding, horizon = 15 }) {
   );
 }
 
-function DeepDivePanel({ suggestion, holding, horizon = 15, colSpan = 12 }) {
-  const [tab, setTab] = useState('Overview');
-  if (!suggestion) return null;
+// ── PerformancePane ─────────────────────────────────────────────────────────
+// Left column of the unified expanded row
+function PerformancePane({ holding, signalData, mprMap, benchmarkReturns }) {
+  const mpr = mprMap[holding.id] || mprMap[holding.symbol] || {};
+  const bm  = benchmarkReturns || {};
+  const PERIODS = ['1m', '3m', '6m', '1y'];
+  const periodLabel = { '1m': '1M', '3m': '3M', '6m': '6M', '1y': '1Y' };
+
+  const high = holding.week52_high ?? holding.high_52w ?? null;
+  const low  = holding.week52_low  ?? holding.low_52w  ?? null;
+  const ltp  = holding.ltp ?? 0;
+  const rangePos = (high != null && low != null && high > low)
+    ? (ltp - low) / (high - low) : null;
+  const rangePct = rangePos != null ? rangePos * 100 : null;
+
+  const rangeDotColor = rangePct == null ? 'bg-slate-500'
+    : rangePct > 75 ? 'bg-red-400'
+    : rangePct > 40 ? 'bg-amber-400'
+    : 'bg-emerald-400';
+
+  const hurdleAnnualised = { '1m': HURDLE / 12, '3m': HURDLE / 4, '6m': HURDLE / 2, '1y': HURDLE };
 
   return (
-    <tr className="bg-slate-900/80 border-t border-slate-700/50">
-      <td colSpan={colSpan} className="px-5 py-4">
-        {/* Tab bar */}
-        <div className="flex flex-wrap items-center gap-1 mb-3">
-          <ActionBadge action={suggestion.action} confidence={suggestion.confidence} />
-          <div className="ml-3 flex flex-wrap gap-1">
-            {TABS.map(t => (
-              <button
-                key={t}
-                onClick={() => setTab(t)}
-                className={`text-xs px-3 py-1 rounded-md transition ${
-                  tab === t
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-slate-700 text-slate-400 hover:bg-slate-600'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
+    <div className="space-y-4">
+      <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">📊 Performance Intelligence</p>
+
+      {/* Signal badge */}
+      <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold ${signalData.bg} ${signalData.text} ${signalData.border}`}>
+        {signalData.label}
+        {signalData.alpha1y != null && (
+          <span className="opacity-70">· Alpha 1Y: {signalData.alpha1y >= 0 ? '+' : ''}{signalData.alpha1y.toFixed(1)}%</span>
+        )}
+      </div>
+
+      {/* 52-Week Range */}
+      {high != null && low != null && (
+        <div>
+          <p className="text-[11px] text-slate-500 mb-1.5">52-Week Range</p>
+          <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
+            <span>₹{fmtINR(low)}</span>
+            <div className="relative flex-1 h-2 bg-slate-700 rounded-full overflow-visible">
+              <div className="absolute inset-0 bg-gradient-to-r from-emerald-600 via-amber-500 to-red-500 rounded-full opacity-30" />
+              {rangePct != null && (
+                <div
+                  className={`absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full border-2 border-slate-900 shadow ${rangeDotColor}`}
+                  style={{ left: `calc(${Math.min(Math.max(rangePct, 2), 98)}% - 6px)` }}
+                />
+              )}
+            </div>
+            <span>₹{fmtINR(high)}</span>
           </div>
-          {suggestion.target_weight != null && (
-            <span className="ml-auto text-xs text-slate-500">
-              Target: <strong className="text-slate-300">{suggestion.target_weight}%</strong>
-              <span className="ml-2 text-slate-600">·</span>
-              <span className="ml-2 text-slate-500">{horizon}-yr horizon</span>
-            </span>
-          )}
+          <p className="text-[11px] text-slate-500">
+            LTP ₹{fmtINR(ltp)} — {rangePct != null ? `${rangePct.toFixed(0)}% of range` : '—'}
+            {high > 0 && <span className="ml-2">· {(((ltp - high) / high) * 100).toFixed(1)}% from 52W high</span>}
+          </p>
         </div>
+      )}
 
-        {/* Confidence gauge — always visible */}
-        <div className="mb-3 flex items-center gap-3">
-          <span className="text-xs text-slate-500 w-24 shrink-0">AI confidence</span>
-          <ConfidenceGauge confidence={suggestion.confidence} />
+      {/* Period returns vs benchmark vs hurdle */}
+      <div>
+        <p className="text-[11px] text-slate-500 mb-2">Period Returns vs Benchmark &amp; Hurdle</p>
+        <div className="grid grid-cols-4 gap-1.5">
+          {PERIODS.map(p => {
+            const ret  = mpr[p] ?? null;
+            const bmRet = bm[p] ?? null;
+            const hurdle = hurdleAnnualised[p];
+            const alpha = (ret != null && bmRet != null) ? ret - bmRet : null;
+            const beatHurdle = ret != null ? ret >= hurdle : null;
+            return (
+              <div key={p} className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-2 text-center">
+                <p className="text-[10px] text-slate-500 mb-1">{periodLabel[p]}</p>
+                <p className={`text-sm font-bold ${ret == null ? 'text-slate-600' : ret >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                  {ret != null ? `${ret >= 0 ? '+' : ''}${ret.toFixed(1)}%` : '—'}
+                </p>
+                {bmRet != null && (
+                  <p className="text-[10px] text-slate-500 mt-0.5">Nifty {bmRet >= 0 ? '+' : ''}{bmRet.toFixed(1)}%</p>
+                )}
+                {alpha != null && (
+                  <p className={`text-[10px] font-medium mt-0.5 ${alpha >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                    α {alpha >= 0 ? '+' : ''}{alpha.toFixed(1)}%
+                  </p>
+                )}
+                {beatHurdle != null && (
+                  <span className={`text-[9px] px-1 py-0.5 rounded mt-1 inline-block ${beatHurdle ? 'bg-emerald-900/60 text-emerald-400' : 'bg-red-900/40 text-red-400'}`}>
+                    {beatHurdle ? `✓ >${hurdle.toFixed(0)}%` : `✗ <${hurdle.toFixed(0)}%`}
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
+      </div>
 
-        {/* Tab content */}
-        <div className="text-xs text-slate-300 leading-relaxed">
-          {tab === 'Overview' && (
-            <p>{suggestion.reasoning || <span className="text-slate-500 italic">No reasoning available.</span>}</p>
-          )}
-          {tab === 'Fundamentals' && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-3 gap-2">
-                <MetricCard label="Total Return"  value={fmtPct(holding.net_change_pct)}       color={holding.net_change_pct >= 0 ? 'emerald' : 'red'} />
-                <MetricCard label="Avg Cost"      value={`₹${fmtINR(holding.avg_cost)}`} />
-                <MetricCard label="LTP"           value={`₹${fmtINR(holding.ltp)}`} />
-                <MetricCard label="Invested"      value={`₹${fmtINR(holding.invested_value)}`} />
-                <MetricCard label="Current Value" value={`₹${fmtINR(holding.current_value)}`} />
-                <MetricCard label="Abs. P&L"      value={`₹${fmtINR(holding.pnl)}`}             color={holding.pnl >= 0 ? 'emerald' : 'red'} />
-              </div>
-              {suggestion.fundamental_analysis ? (
-                <div className="border-l-2 border-slate-600 pl-3 text-xs leading-relaxed">
-                  <p className="text-slate-500 font-medium mb-1">AI Fundamental Analysis</p>
-                  <p className="text-slate-300">{suggestion.fundamental_analysis}</p>
-                </div>
-              ) : (
-                <p className="text-slate-500 italic text-xs">Run AI analysis for deeper fundamental insights.</p>
-              )}
-            </div>
-          )}
-          {tab === 'Technical' && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-3 gap-2">
-                <MetricCard
-                  label="Price vs Avg Cost"
-                  value={holding.ltp >= holding.avg_cost ? '↑ Above (Bullish)' : '↓ Below (Bearish)'}
-                  color={holding.ltp >= holding.avg_cost ? 'emerald' : 'red'}
-                />
-                <MetricCard
-                  label="RSI Estimate"
-                  value={getRSILabel(holding.net_change_pct)}
-                  color={getRSIColor(holding.net_change_pct)}
-                />
-                <MetricCard
-                  label="Daily Momentum"
-                  value={fmtPct(holding.daily_change_pct)}
-                  color={holding.daily_change_pct >= 0 ? 'emerald' : 'red'}
-                />
-                <MetricCard label="Portfolio Wt" value={`${(holding.portfolio_weight ?? 0).toFixed(2)}%`} />
-                <MetricCard label="Target Wt"    value={suggestion.target_weight != null ? `${suggestion.target_weight}%` : '—'} />
-                <MetricCard label="Quantity"     value={(holding.quantity ?? 0).toLocaleString('en-IN')} />
-              </div>
-              {suggestion.technical_outlook ? (
-                <div className="border-l-2 border-slate-600 pl-3 text-xs leading-relaxed">
-                  <p className="text-slate-500 font-medium mb-1">AI Technical Outlook</p>
-                  <p className="text-slate-300">{suggestion.technical_outlook}</p>
-                </div>
-              ) : (
-                <p className="text-slate-500 italic text-xs">Run AI analysis for technical outlook insights.</p>
-              )}
-            </div>
-          )}
-          {tab === 'Risk' && (
-            <p>{suggestion.risk_assessment || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>
-          )}
-          {tab === 'SWOT'     && <SwotGrid raw={suggestion.swot} />}
-          {tab === 'Strategy' && <StrategyPanel suggestion={suggestion} holding={holding} horizon={horizon} />}
+      {/* Cost analysis */}
+      <div className="grid grid-cols-3 gap-1.5">
+        <MetricCard label="Avg Cost"     value={`₹${fmtINR(holding.avg_cost)}`} />
+        <MetricCard label="Invested"     value={`₹${fmtINR(holding.invested_value)}`} />
+        <MetricCard label="Current"      value={`₹${fmtINR(holding.current_value)}`} />
+        <MetricCard label="Qty"          value={(holding.quantity ?? 0).toLocaleString('en-IN')} />
+        <MetricCard label="All-time P&L" value={`${holding.net_change_pct >= 0 ? '+' : ''}${holding.net_change_pct?.toFixed(1)}%`}
+          color={holding.net_change_pct >= 0 ? 'emerald' : 'red'} />
+        <MetricCard label="Today"        value={fmtPct(holding.daily_change_pct)}
+          color={holding.daily_change_pct >= 0 ? 'emerald' : 'red'} />
+      </div>
+    </div>
+  );
+}
+
+// ── AIResearchPane ────────────────────────────────────────────────────────────
+// Right column of the unified expanded row
+function AIResearchPane({ suggestion, holding, horizon }) {
+  const [tab, setTab] = useState('Overview');
+  if (!suggestion) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full text-center py-10 space-y-2">
+        <p className="text-slate-400 font-medium text-sm">🤖 AI Research</p>
+        <p className="text-slate-500 text-xs max-w-[200px] leading-relaxed">
+          Click <span className="text-emerald-400 font-medium">Generate AI Insights</span> in the navbar to get deep-dive analysis for this holding.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mr-1">🤖 AI Research</p>
+        <ActionBadge action={suggestion.action} confidence={suggestion.confidence} />
+      </div>
+      <ConfidenceGauge confidence={suggestion.confidence} />
+      {/* Tab strip */}
+      <div className="flex flex-wrap gap-1">
+        {TABS.map(t => (
+          <button key={t} onClick={() => setTab(t)}
+            className={`text-xs px-2.5 py-1 rounded-md transition ${tab === t ? 'bg-emerald-700 text-white' : 'bg-slate-700 text-slate-400 hover:bg-slate-600'}`}>
+            {t}
+          </button>
+        ))}
+      </div>
+      <div className="text-xs text-slate-300 leading-relaxed">
+        {tab === 'Overview'     && <p>{suggestion.reasoning || <span className="text-slate-500 italic">No reasoning available.</span>}</p>}
+        {tab === 'Fundamentals' && (
+          <div className="space-y-2">
+            {suggestion.fundamental_analysis
+              ? <p>{suggestion.fundamental_analysis}</p>
+              : <p className="text-slate-500 italic">Run AI analysis for fundamental insights.</p>}
+          </div>
+        )}
+        {tab === 'Technical' && (
+          <div className="space-y-2">
+            {suggestion.technical_outlook
+              ? <p>{suggestion.technical_outlook}</p>
+              : <p className="text-slate-500 italic">Run AI analysis for technical outlook.</p>}
+          </div>
+        )}
+        {tab === 'Risk'     && <p>{suggestion.risk_assessment || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>}
+        {tab === 'SWOT'     && <SwotGrid raw={suggestion.swot} />}
+        {tab === 'Strategy' && <StrategyPanel suggestion={suggestion} holding={holding} horizon={horizon} />}
+      </div>
+    </div>
+  );
+}
+
+// ── Unified expanded row (Performance left + AI right) ─────────────────────
+function DeepDivePanel({ suggestion, holding, horizon = 15, colSpan = 10, signalData, mprMap, benchmarkReturns }) {
+  return (
+    <tr className="bg-slate-900/80 border-t border-slate-700/50">
+      <td colSpan={colSpan} className="px-5 py-5">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Left: Performance Intelligence */}
+          <div className="border-r border-slate-700/40 pr-6">
+            <PerformancePane
+              holding={holding}
+              signalData={signalData}
+              mprMap={mprMap}
+              benchmarkReturns={benchmarkReturns}
+            />
+          </div>
+          {/* Right: AI Research */}
+          <div>
+            <AIResearchPane suggestion={suggestion} holding={holding} horizon={horizon} />
+          </div>
         </div>
       </td>
     </tr>
@@ -637,10 +744,12 @@ export default function HoldingsTable({
   onSelectHolding,         // (holding) => void — open details panel
   onClearFilters,          // () => void — clear pie chart selection in parent
   horizon = 15,            // investment horizon in years — from Dashboard
-  activeTab = 'overview',  // 'overview' | 'ai-dive' | 'summary' — from Dashboard
+  activeTab = 'overview',  // 'overview' | 'summary' — from Dashboard
   summary = null,          // PortfolioSummaryOut | null — global aggregate from Dashboard
   sectorMomentum = [],     // SectorMomentumItem[] — from /analytics/sector-momentum
   focusSymbol = null,      // symbol string | null — auto-expand and scroll to this holding
+  multiPeriodReturns = [], // [{ holding_id, symbol, returns: { '1m','3m','6m','1y' } }]
+  benchmark = null,        // { returns: { '1m','3m','6m','1y' } } — Nifty 50
 }) {
   const [expanded, setExpanded] = useState(null);
   const [assetFilter, setAssetFilter]       = useState('ALL');   // ALL | STOCK | ETF | GOLD | MF
@@ -712,23 +821,27 @@ export default function HoldingsTable({
     return true;
   });
 
+  // Build a per-holding map for multi-period returns (keyed by id or symbol)
+  const mprMap = {};
+  for (const r of (multiPeriodReturns || [])) {
+    const key = r.holding_id ?? r.symbol;
+    if (key) mprMap[key] = r.returns ?? r;
+  }
+  const benchmarkReturns = benchmark?.returns ?? benchmark ?? null;
+
   // Apply sort on top of the filtered list.
-  // For 'action' / 'confidence', values are looked up from suggestionsMap.
-  // Holdings with no suggestion fall to the bottom when sorted by mapped keys.
-  const ALL_COLS = [...OVERVIEW_COLS, ...AIDIVE_COLS];
+  // _signal and _alpha1y are computed columns — resolve via computeSignal.
   const sorted = sortConfig.key
     ? [...filtered].sort((a, b) => {
-        const col = ALL_COLS.find(c => c.key === sortConfig.key);
+        const col = OVERVIEW_COLS.find(c => c.key === sortConfig.key);
         let aVal, bVal;
-        if (col?.fromMap) {
-          const aSug = suggestionsMap[a.id];
-          const bSug = suggestionsMap[b.id];
-          // Push holdings without AI data to the bottom regardless of direction
-          if (!aSug && !bSug) return 0;
-          if (!aSug) return 1;
-          if (!bSug) return -1;
-          aVal = aSug[sortConfig.key] ?? (col.type === 'number' ? -1 : '');
-          bVal = bSug[sortConfig.key] ?? (col.type === 'number' ? -1 : '');
+        if (sortConfig.key === '_signal') {
+          const ORDER = { EXIT: 0, TRIM: 1, HOLD: 2, ACCUMULATE: 3 };
+          aVal = ORDER[computeSignal(a, mprMap, benchmarkReturns).signal] ?? 2;
+          bVal = ORDER[computeSignal(b, mprMap, benchmarkReturns).signal] ?? 2;
+        } else if (sortConfig.key === '_alpha1y') {
+          aVal = computeSignal(a, mprMap, benchmarkReturns).alpha1y ?? -999;
+          bVal = computeSignal(b, mprMap, benchmarkReturns).alpha1y ?? -999;
         } else {
           aVal = a[sortConfig.key] ?? (col?.type === 'number' ? 0 : '');
           bVal = b[sortConfig.key] ?? (col?.type === 'number' ? 0 : '');
@@ -847,7 +960,7 @@ export default function HoldingsTable({
         <table className="w-full text-sm">
           <thead>
             <tr className="text-slate-400 text-xs border-b border-slate-700 bg-slate-900/40">
-              {(activeTab === 'overview' ? OVERVIEW_COLS : AIDIVE_COLS).map((col, i) => (
+              {OVERVIEW_COLS.map((col, i) => (
                 <th key={i} className="px-3 py-3 text-left font-medium whitespace-nowrap">
                   {col.key ? (
                     <button
@@ -865,7 +978,7 @@ export default function HoldingsTable({
           <tbody>
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={activeTab === 'overview' ? 12 : 9} className="text-center text-slate-500 py-12">
+                <td colSpan={OVERVIEW_COLS.length} className="text-center text-slate-500 py-12">
                   {(holdings || []).length === 0
                     ? 'Upload a CSV to load your portfolio'
                     : 'No holdings match the filter'}
@@ -916,66 +1029,38 @@ export default function HoldingsTable({
                     </span>
                   </td>
                   <td className="px-3 py-3 text-slate-400 text-xs max-w-[110px] truncate" title={h.sector}>{h.sector}</td>
-                  {activeTab === 'overview' ? (
-                    <>
-                      <td className="px-3 py-3 text-slate-300">{h.quantity.toLocaleString('en-IN')}</td>
-                      <td className="px-3 py-3 text-slate-300">₹{fmtINR(h.avg_cost)}</td>
-                      <td className="px-3 py-3 text-slate-200">₹{fmtINR(h.ltp)}</td>
-                      <td className="px-3 py-3 text-slate-300">₹{fmtINR(h.invested_value)}</td>
-                      <td className="px-3 py-3 text-slate-200 font-medium">₹{fmtINR(h.current_value)}</td>
-                      <td className={`px-3 py-3 font-medium ${pnlPos ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {pnlPos ? '+' : ''}₹{fmtINR(h.pnl)}
-                        <div className="text-xs opacity-70">{fmtPct(h.net_change_pct)}</div>
-                      </td>
-                      <td className={`px-3 py-3 text-xs ${dayPos ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {fmtPct(h.daily_change_pct)}
-                      </td>
-                      <td className="px-3 py-3 text-slate-300 text-xs">
-                        {(h.portfolio_weight ?? 0).toFixed(2)}%
-                      </td>
-                    </>
-                  ) : (
-                    <>
-                      {/* P&L % */}
-                      <td className={`px-3 py-3 font-medium text-sm ${pnlPos ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {fmtPct(h.net_change_pct)}
-                      </td>
-                      {/* Wt % */}
-                      <td className="px-3 py-3 text-slate-300 text-xs">
-                        {(h.portfolio_weight ?? 0).toFixed(2)}%
-                      </td>
-                      {/* Action */}
-                      <td className="px-3 py-3">
-                        {latest
-                          ? <ActionBadge action={latest.action} />
-                          : <span className="text-slate-600 text-xs">—</span>
-                        }
-                      </td>
-                      {/* Reasoning */}
-                      <td className="px-3 py-3 text-slate-400 text-xs max-w-[260px]">
-                        {latest?.reasoning
-                          ? <span title={latest.reasoning}>{latest.reasoning.split('.')[0].trim()}.</span>
-                          : <span className="italic text-slate-600">Run AI analysis</span>
-                        }
-                      </td>
-                      {/* Confidence */}
-                      <td className="px-3 py-3 text-xs">
-                        {latest?.confidence != null ? (
-                          <div className="flex items-center gap-1.5">
-                            <div className="w-14 h-1.5 rounded-full bg-slate-700 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${latest.confidence >= 75 ? 'bg-emerald-500' : latest.confidence >= 50 ? 'bg-amber-500' : 'bg-red-500'}`}
-                                style={{ width: `${latest.confidence}%` }}
-                              />
-                            </div>
-                            <span className={latest.confidence >= 75 ? 'text-emerald-400' : latest.confidence >= 50 ? 'text-amber-400' : 'text-red-400'}>
-                              {latest.confidence}%
-                            </span>
-                          </div>
-                        ) : <span className="text-slate-600">—</span>}
-                      </td>
-                    </>
-                  )}
+                  {(() => {
+                    const sig = computeSignal(h, mprMap, benchmarkReturns);
+                    return (
+                      <>
+                        {/* Signal */}
+                        <td className="px-3 py-3">
+                          <span className={`text-xs px-2 py-0.5 rounded-md font-semibold border ${sig.bg} ${sig.text} ${sig.border}`}>
+                            {sig.label}
+                          </span>
+                        </td>
+                        {/* Alpha 1Y */}
+                        <td className={`px-3 py-3 text-xs font-medium ${sig.alpha1y == null ? 'text-slate-600' : sig.alpha1y >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                          {sig.alpha1y != null ? `${sig.alpha1y >= 0 ? '+' : ''}${sig.alpha1y.toFixed(1)}%` : '—'}
+                        </td>
+                        {/* LTP */}
+                        <td className="px-3 py-3 text-slate-200">₹{fmtINR(h.ltp)}</td>
+                        {/* P&L */}
+                        <td className={`px-3 py-3 font-medium ${pnlPos ? 'text-emerald-400' : 'text-red-400'}`}>
+                          {pnlPos ? '+' : ''}₹{fmtINR(h.pnl)}
+                          <div className="text-xs opacity-70">{fmtPct(h.net_change_pct)}</div>
+                        </td>
+                        {/* 1D% */}
+                        <td className={`px-3 py-3 text-xs ${dayPos ? 'text-emerald-400' : 'text-red-400'}`}>
+                          {fmtPct(h.daily_change_pct)}
+                        </td>
+                        {/* Wt % */}
+                        <td className="px-3 py-3 text-slate-300 text-xs">
+                          {(h.portfolio_weight ?? 0).toFixed(2)}%
+                        </td>
+                      </>
+                    );
+                  })()}
                 </tr>,
                 isOpen && (
                   <DeepDivePanel
@@ -983,7 +1068,10 @@ export default function HoldingsTable({
                     suggestion={latest}
                     holding={h}
                     horizon={horizon}
-                    colSpan={activeTab === 'overview' ? 12 : 9}
+                    colSpan={OVERVIEW_COLS.length}
+                    signalData={computeSignal(h, mprMap, benchmarkReturns)}
+                    mprMap={mprMap}
+                    benchmarkReturns={benchmarkReturns}
                   />
                 ),
               ];

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, Cell,
+  LineChart, Line, Legend, ReferenceLine,
 } from 'recharts';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -235,13 +236,14 @@ function HoldingsPerfRow({ h, mpr, expanded, onToggle }) {
 }
 
 // ── Main Export ───────────────────────────────────────────────────────────────
-export default function PerformanceTab({ holdings = [], summary = null, multiPeriodReturns = [], benchmark = {} }) {
+export default function PerformanceTab({ holdings = [], allHoldings = [], summary = null, multiPeriodReturns = [], benchmark = {} }) {
   const [filterAsset,  setFilterAsset]  = useState('ALL');
   const [filterSector, setFilterSector] = useState('ALL');
   const [searchQ,      setSearchQ]      = useState('');
   const [sortKey,      setSortKey]      = useState('net_change_pct');
   const [sortDir,      setSortDir]      = useState('desc');
   const [expandedRow,  setExpandedRow]  = useState(null);
+  const [goalYear,     setGoalYear]     = useState(15);   // projection horizon in years
 
   // mprMap: symbol → { returns, w52_high, w52_low, range_position, … }
   const mprMap = useMemo(
@@ -368,6 +370,45 @@ export default function PerformanceTab({ holdings = [], summary = null, multiPer
 
   // ── Nifty 50 returns shortcut ─────────────────────────────────────────────
   const niftyReturns = benchmark?.[NIFTY_KEY]?.returns || {};
+
+  // ── Corpus Projection (uses full-portfolio current value + 1Y CAGR) ────────
+  const projection = useMemo(() => {
+    const corpusBase = allHoldings.length
+      ? summary?.total_current ?? allHoldings.reduce((s, h) => s + h.current_value, 0)
+      : (summary?.total_current ?? 0);
+    if (!corpusBase || corpusBase <= 0) return null;
+
+    // Use the holdings-weighted 1Y return from multiPeriodReturns as the CAGR estimate
+    // Fall back to overall P&L % if MPR not yet loaded
+    let cagr = m?.portMprGlobal?.['1y'];
+    if (cagr == null) {
+      const inv = summary?.total_invested ?? allHoldings.reduce((s, h) => s + h.invested_value, 0);
+      cagr = inv > 0 ? ((corpusBase - inv) / inv) * 100 : null;
+    }
+
+    const hurdleCagr = HURDLE; // 12%
+    const niftyCagr  = niftyReturns?.['1y'] ?? null;
+
+    const rows = Array.from({ length: goalYear }, (_, i) => {
+      const yr = i + 1;
+      return {
+        year:    yr,
+        label:   `Y${yr}`,
+        portfolio: parseFloat((corpusBase * Math.pow(1 + (cagr ?? 0) / 100, yr) / 1e5).toFixed(2)),
+        hurdle:    parseFloat((corpusBase * Math.pow(1 + hurdleCagr / 100, yr) / 1e5).toFixed(2)),
+        nifty:     niftyCagr != null
+          ? parseFloat((corpusBase * Math.pow(1 + niftyCagr / 100, yr) / 1e5).toFixed(2))
+          : null,
+      };
+    });
+
+    const finalPortfolio = rows[rows.length - 1]?.portfolio * 1e5;
+    const finalHurdle    = rows[rows.length - 1]?.hurdle    * 1e5;
+    const onTrack        = cagr != null && cagr >= hurdleCagr;
+    const gap            = cagr != null ? (cagr - hurdleCagr).toFixed(1) : null;
+
+    return { rows, cagr, corpusBase, finalPortfolio, finalHurdle, onTrack, gap, niftyCagr };
+  }, [allHoldings, summary, m, multiPeriodReturns, niftyReturns, goalYear]);
 
   // ── Per-holding signal engine ─────────────────────────────────────────────
   const signals = useMemo(() => {
@@ -534,6 +575,112 @@ export default function PerformanceTab({ holdings = [], summary = null, multiPer
           </table>
         </div>
       </div>
+
+      {/* ── Corpus Projection + On-Track ─────────────────────────────────── */}
+      {projection && (() => {
+        const fmtL = v => `₹${(v / 1e5).toFixed(1)}L`;
+        const pct  = v => v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
+        return (
+          <div className="bg-slate-800 rounded-xl border border-slate-700 p-5 space-y-4">
+            {/* Header row */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-slate-200 font-semibold text-sm">🎯 Corpus Projection & Goal Tracker</h3>
+                <p className="text-slate-500 text-[11px] mt-0.5">
+                  Starting corpus: <span className="text-slate-300">{fmtL(projection.corpusBase)}</span>
+                  {' '}· Current CAGR estimate:{' '}
+                  <span className={projection.cagr != null
+                    ? projection.cagr >= HURDLE ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'
+                    : 'text-slate-400'}>
+                    {projection.cagr != null ? `${projection.cagr.toFixed(1)}%` : 'n/a'}
+                  </span>
+                  {' '}· 12% hurdle
+                </p>
+              </div>
+
+              {/* On-track badge */}
+              <div className={`flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm shrink-0
+                ${projection.onTrack ? 'bg-emerald-900/50 border border-emerald-600 text-emerald-300' : 'bg-red-900/40 border border-red-600 text-red-300'}`}>
+                <span className="text-xl">{projection.onTrack ? '✅' : '⚠️'}</span>
+                <div>
+                  <div>{projection.onTrack ? 'On Track' : 'Below Hurdle'}</div>
+                  {projection.gap != null && (
+                    <div className="text-[11px] font-normal opacity-80">
+                      {projection.onTrack ? `+${projection.gap}% ahead of hurdle` : `${projection.gap}% below 12% target`}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Goal year selector */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] text-slate-400 uppercase tracking-wider font-medium">Horizon:</span>
+              {[5, 10, 15, 20, 25, 30].map(yr => (
+                <button key={yr} onClick={() => setGoalYear(yr)}
+                  className={`text-xs px-3 py-1 rounded-full border font-medium transition
+                    ${goalYear === yr ? 'bg-blue-700/60 border-blue-500 text-blue-200' : 'bg-slate-700 border-slate-600 text-slate-400 hover:bg-slate-600 hover:text-slate-200'}`}>
+                  {yr}Y
+                </button>
+              ))}
+              <span className="text-[11px] text-slate-500 ml-2">
+                At goal: portfolio → <span className="text-blue-300 font-semibold">{fmtL(projection.finalPortfolio)}</span>
+                {' '}vs hurdle → <span className="text-amber-300 font-semibold">{fmtL(projection.finalHurdle)}</span>
+              </span>
+            </div>
+
+            {/* Projection chart */}
+            <ResponsiveContainer width="100%" height={240}>
+              <LineChart data={projection.rows} margin={{ top: 4, right: 16, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 10 }} tickLine={false} />
+                <YAxis tick={{ fill: '#94a3b8', fontSize: 10 }} tickFormatter={v => `₹${v}L`} width={60} />
+                <Tooltip
+                  formatter={(v, name) => [`₹${v.toFixed(1)}L`, name]}
+                  contentStyle={{ background: '#1e293b', border: '1px solid #475569', fontSize: 11 }}
+                  labelStyle={{ color: '#94a3b8', fontSize: 11 }}
+                />
+                <Legend wrapperStyle={{ fontSize: 11, color: '#94a3b8' }} />
+                <ReferenceLine
+                  y={parseFloat((projection.corpusBase / 1e5).toFixed(2))}
+                  stroke="#475569" strokeDasharray="4 4"
+                  label={{ value: 'Today', fill: '#64748b', fontSize: 9, position: 'insideTopLeft' }}
+                />
+                <Line type="monotone" dataKey="portfolio" name="Your Portfolio" stroke="#10b981" strokeWidth={2.5} dot={false} />
+                <Line type="monotone" dataKey="hurdle"    name="12% Hurdle"     stroke="#f59e0b" strokeWidth={2} dot={false} strokeDasharray="6 3" />
+                {projection.niftyCagr != null && (
+                  <Line type="monotone" dataKey="nifty" name="Nifty 50" stroke="#6366f1" strokeWidth={2} dot={false} strokeDasharray="4 4" />
+                )}
+              </LineChart>
+            </ResponsiveContainer>
+
+            {/* Key milestone summary row */}
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
+              {projection.rows
+                .filter(r => [1, 3, 5, 10, goalYear].includes(r.year))
+                .map(r => {
+                  const diff = r.portfolio - r.hurdle;
+                  const good = diff >= 0;
+                  return (
+                    <div key={r.year} className={`rounded-lg border p-2.5 text-center
+                      ${r.year === goalYear ? 'border-blue-600 bg-blue-900/20' : 'border-slate-700 bg-slate-800/50'}`}>
+                      <div className="text-[10px] text-slate-500 uppercase font-medium">Year {r.year}</div>
+                      <div className={`text-sm font-bold mt-0.5 ${projection.onTrack ? 'text-emerald-400' : 'text-red-400'}`}>
+                        ₹{r.portfolio.toFixed(1)}L
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        vs ₹{r.hurdle.toFixed(1)}L
+                      </div>
+                      <div className={`text-[10px] font-semibold mt-0.5 ${good ? 'text-emerald-500' : 'text-red-500'}`}>
+                        {good ? '+' : ''}{diff.toFixed(1)}L
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── Filter Bar ─────────────────────────────────────────────────────── */}
       <div className="bg-slate-800 rounded-xl border border-slate-700/80 p-4 space-y-3 ring-1 ring-blue-900/30">

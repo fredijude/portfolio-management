@@ -34,6 +34,8 @@ export const api = {
     form.append('replace', replace ? 'true' : 'false');
     return axios.post(`${BASE}/upload/tradebook`, form).then(r => r.data);
   },
+  reconstructFromTransactions: (full = false) =>
+    axios.post(`${BASE}/upload/reconstruct?full=${full}`).then(r => r.data),
 
   // XIRR / actual performance
   getXirrSummary: () => axios.get(`${BASE}/analytics/xirr-summary`).then(r => r.data),

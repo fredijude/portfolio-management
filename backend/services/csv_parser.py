@@ -337,6 +337,7 @@ def parse_zerodha_tradebook(content: str) -> List[Dict[str, Any]]:
         amount = round(qty * price, 2)
         transactions.append({
             "symbol": symbol,
+            "name": symbol,   # for stocks/ETFs the NSE ticker is the name
             "trade_date": trade_date,
             "trade_type": trade_type,
             "quantity": qty,
@@ -384,6 +385,7 @@ def parse_groww_mf_orders(content: str) -> List[Dict[str, Any]]:
 
         transactions.append({
             "symbol": symbol,
+            "name": name,     # full fund name preserved for holdings reconstruction
             "trade_date": trade_date,
             "trade_type": trade_type,
             "quantity": units,

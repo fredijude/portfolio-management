@@ -88,6 +88,7 @@ class Transaction(Base):
     id = Column(Integer, primary_key=True, index=True)
     portfolio_id = Column(Integer, ForeignKey("portfolios.id"), nullable=False)
     symbol = Column(String, nullable=False, index=True)
+    name = Column(String, nullable=True)           # full instrument name (esp. MF fund name)
     trade_date = Column(Date, nullable=False)
     trade_type = Column(String, nullable=False)   # BUY | SELL
     quantity = Column(Float, nullable=False)

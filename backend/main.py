@@ -73,9 +73,19 @@ def _migrate_v4():
         conn.commit()
 
 
+def _migrate_v5():
+    """Idempotent migration: add name column to transactions table."""
+    with engine.connect() as conn:
+        existing = {r[1] for r in conn.execute(text("PRAGMA table_info(transactions)"))}
+        if "name" not in existing:
+            conn.execute(text("ALTER TABLE transactions ADD COLUMN name VARCHAR"))
+        conn.commit()
+
+
 _migrate_ai_suggestions_v2()
 _migrate_v3()
 _migrate_v4()
+_migrate_v5()
 
 app = FastAPI(
     title="Portfolio Dashboard API",

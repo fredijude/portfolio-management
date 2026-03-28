@@ -50,7 +50,7 @@ export default function UploadModal({ mode, onClose, onSuccess }) {
       } else if (isTradebook) {
         result = await api.uploadTradebook(file, replace);
         toast.success(
-          `Stored ${result.transactions_inserted ?? 0} transactions · XIRR updated for ${result.holdings_xirr_updated ?? 0} holdings`
+          `Stored ${result.transactions_inserted ?? 0} transactions · Rebuilt ${result.holdings_reconstructed ?? 0} holdings`
         );
       } else {
         result = await api.uploadRebalance(file);
@@ -141,6 +141,27 @@ export default function UploadModal({ mode, onClose, onSuccess }) {
             <AlertCircle size={16} className="mt-0.5 shrink-0" />
             <span>{error}</span>
           </div>
+        )}
+
+        {/* Reconstruct shortcut (tradebook mode only — no file needed) */}
+        {isTradebook && (
+          <button
+            onClick={async () => {
+              setLoading(true); setError('');
+              try {
+                const r = await api.reconstructFromTransactions(false);
+                toast.success(`Rebuilt ${r.holdings_rebuilt ?? 0} holdings from stored transactions`);
+                onSuccess(); onClose();
+              } catch (err) {
+                const msg = err?.response?.data?.detail || err.message || 'Reconstruct failed';
+                setError(msg); toast.error(msg);
+              } finally { setLoading(false); }
+            }}
+            disabled={loading}
+            className="w-full mb-3 bg-violet-700 hover:bg-violet-600 disabled:opacity-50 text-white text-sm py-2 rounded-lg transition font-medium"
+          >
+            {loading ? 'Rebuilding…' : '🔄 Rebuild Holdings from Stored Transactions'}
+          </button>
         )}
 
         {/* Actions */}

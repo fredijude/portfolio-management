@@ -216,6 +216,163 @@ def _recompute_all_weights(db: Session, portfolio: Portfolio) -> None:
     db.commit()
 
 
+def _reconstruct_holdings_from_transactions(db: Session, portfolio: Portfolio) -> dict:
+    """Rebuild holdings entirely from stored transactions using weighted-average-cost.
+
+    Algorithm per symbol:
+      1. Walk transactions chronologically.
+      2. BUY  → weighted-average cost update; add to net quantity.
+      3. SELL → reduce net quantity (avg cost unchanged under WAC method).
+      4. Skip symbols where net quantity ≤ 0 (fully exited positions).
+      5. Fetch live LTP via NSE/yfinance for STOCK/ETF; use last known NAV for MF.
+      6. Compute invested_value, current_value, P&L, net_change_pct, and XIRR.
+      7. Upsert into holdings table; leave holdings without matching transactions alone.
+
+    Returns dict with upserted count and list of symbols rebuilt.
+    """
+    from collections import defaultdict
+    from datetime import date as _date
+
+    all_txns = (
+        db.query(Transaction)
+        .filter(Transaction.portfolio_id == portfolio.id)
+        .order_by(Transaction.trade_date)
+        .all()
+    )
+    if not all_txns:
+        return {"upserted": 0, "symbols": []}
+
+    # ── Group by symbol ───────────────────────────────────────────────────────
+    by_symbol: dict = defaultdict(list)
+    for t in all_txns:
+        by_symbol[t.symbol].append(t)
+
+    # ── Compute open positions ────────────────────────────────────────────────
+    def _asset_type(symbol: str, source: str) -> str:
+        if source in ("groww_mf_orders", "mf_orders"):
+            return "MF"
+        return "ETF" if symbol in _csv_parser.ETF_SYMBOLS else "STOCK"
+
+    open_positions = {}
+    for symbol, txns in by_symbol.items():
+        net_qty = 0.0
+        avg_cost = 0.0
+        last_name = symbol
+        last_source = "tradebook"
+        last_nav = 0.0
+
+        for t in sorted(txns, key=lambda x: x.trade_date):
+            if getattr(t, "name", None):
+                last_name = t.name
+            last_source = t.source or last_source
+            if t.price > 0:
+                last_nav = t.price
+
+            if t.trade_type == "BUY":
+                new_total = net_qty + t.quantity
+                if new_total > 0:
+                    avg_cost = (net_qty * avg_cost + t.quantity * t.price) / new_total
+                net_qty = new_total
+            elif t.trade_type == "SELL":
+                net_qty = max(0.0, net_qty - t.quantity)
+
+        if net_qty < 0.001:
+            continue  # fully exited — skip
+
+        open_positions[symbol] = {
+            "net_qty": net_qty,
+            "avg_cost": avg_cost,
+            "name": last_name,
+            "source": last_source,
+            "last_nav": last_nav,
+            "txns": txns,
+        }
+
+    # ── Parallel live-price fetch for STOCK / ETF ─────────────────────────────
+    live_prices: dict = {}
+    fetch_targets = {
+        sym: _asset_type(sym, pos["source"])
+        for sym, pos in open_positions.items()
+        if _asset_type(sym, pos["source"]) != "MF"
+    }
+    if fetch_targets:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futures = {
+                ex.submit(_fetch_live_price, sym, atype): sym
+                for sym, atype in fetch_targets.items()
+            }
+            for fut in as_completed(futures):
+                sym = futures[fut]
+                try:
+                    live_prices[sym] = fut.result()
+                except Exception:
+                    live_prices[sym] = None
+
+    # ── Upsert holdings ───────────────────────────────────────────────────────
+    upserted_symbols = []
+    for symbol, pos in open_positions.items():
+        net_qty = pos["net_qty"]
+        avg_cost = pos["avg_cost"]
+        atype = _asset_type(symbol, pos["source"])
+
+        live = live_prices.get(symbol)
+        ltp = (live["ltp"] if live else None) or pos["last_nav"]
+        daily_change = live["daily_change"] if live else 0.0
+        daily_change_pct = live["daily_change_pct"] if live else 0.0
+
+        invested_value = round(net_qty * avg_cost, 2)
+        current_value = round(net_qty * ltp, 2)
+        pnl = round(current_value - invested_value, 2)
+        net_change_pct = round(pnl / invested_value * 100, 4) if invested_value else 0.0
+
+        # XIRR from transaction cash-flows + terminal market value
+        cash_flows = []
+        for t in sorted(pos["txns"], key=lambda x: x.trade_date):
+            sign = -1 if t.trade_type == "BUY" else 1
+            cash_flows.append((t.trade_date, sign * t.amount))
+        if current_value > 0:
+            cash_flows.append((_date.today(), current_value))
+        xirr = _calc_xirr(cash_flows)
+
+        sector = _csv_parser.SECTOR_MAP.get(
+            symbol, "Mutual Fund" if atype == "MF" else "Other"
+        )
+
+        holding_data = {
+            "symbol": symbol,
+            "name": pos["name"],
+            "asset_type": atype,
+            "sector": sector,
+            "quantity": round(net_qty, 6),
+            "avg_cost": round(avg_cost, 4),
+            "ltp": round(ltp, 4),
+            "invested_value": invested_value,
+            "current_value": current_value,
+            "pnl": pnl,
+            "net_change_pct": net_change_pct,
+            "daily_change": daily_change,
+            "daily_change_pct": daily_change_pct,
+            "portfolio_weight": 0.0,  # recomputed below
+            "xirr": xirr,
+        }
+
+        existing = (
+            db.query(Holding)
+            .filter(Holding.portfolio_id == portfolio.id, Holding.symbol == symbol)
+            .first()
+        )
+        if existing:
+            for k, v in holding_data.items():
+                setattr(existing, k, v)
+        else:
+            db.add(Holding(portfolio_id=portfolio.id, **holding_data))
+        upserted_symbols.append(symbol)
+
+    db.commit()
+    _recompute_all_weights(db, portfolio)
+    return {"upserted": len(upserted_symbols), "symbols": upserted_symbols}
+
+
 @router.post("/fresh", response_model=UploadResponse)
 async def upload_fresh(
     file: UploadFile = File(...),
@@ -325,7 +482,11 @@ async def upload_tradebook(
     """
     portfolio = db.query(Portfolio).filter(Portfolio.is_active == True).first()
     if not portfolio:
-        raise HTTPException(status_code=404, detail="No active portfolio found. Upload a fresh holdings CSV first.")
+        # Create a default portfolio so tradebook-only users don't need a Holdings CSV
+        portfolio = Portfolio(name="My Portfolio", is_active=True)
+        db.add(portfolio)
+        db.commit()
+        db.refresh(portfolio)
 
     raw = await file.read()
     content = raw.decode("utf-8", errors="replace")
@@ -354,6 +515,7 @@ async def upload_tradebook(
         db.add(Transaction(
             portfolio_id=portfolio.id,
             symbol=txn["symbol"],
+            name=txn.get("name"),
             trade_date=txn["trade_date"],
             trade_type=txn["trade_type"],
             quantity=txn["quantity"],
@@ -365,47 +527,8 @@ async def upload_tradebook(
         inserted += 1
     db.commit()
 
-    # ── Recalculate XIRR for each symbol that has transactions ───────────────
-    all_txns = (
-        db.query(Transaction)
-        .filter(Transaction.portfolio_id == portfolio.id)
-        .order_by(Transaction.trade_date)
-        .all()
-    )
-
-    # Group transactions by symbol
-    from collections import defaultdict
-    by_symbol: dict = defaultdict(list)
-    for t in all_txns:
-        by_symbol[t.symbol].append(t)
-
-    updated_xirr = 0
-    for symbol, txns in by_symbol.items():
-        holding = (
-            db.query(Holding)
-            .filter(Holding.portfolio_id == portfolio.id, Holding.symbol == symbol)
-            .first()
-        )
-        if not holding:
-            continue
-
-        # Build cash flows: buys = negative (outflow), sells = positive (inflow)
-        cash_flows = []
-        for t in txns:
-            sign = -1 if t.trade_type == "BUY" else 1
-            cash_flows.append((t.trade_date, sign * t.amount))
-
-        # Final inflow = current market value of remaining holding
-        if holding.current_value and holding.current_value > 0:
-            from datetime import date as _date
-            cash_flows.append((_date.today(), holding.current_value))
-
-        xirr = _calc_xirr(cash_flows)
-        if xirr is not None:
-            holding.xirr = xirr
-            updated_xirr += 1
-
-    db.commit()
+    # ── Reconstruct all holdings from the full transaction ledger ─────────────
+    recon = _reconstruct_holdings_from_transactions(db, portfolio)
 
     # ── Portfolio-level XIRR (Groww statement side-channel) ──────────────────
     portfolio_xirr = _csv_parser._groww_portfolio_xirr
@@ -416,12 +539,56 @@ async def upload_tradebook(
     return {
         "format": result["format"],
         "transactions_inserted": inserted,
-        "holdings_xirr_updated": updated_xirr,
+        "holdings_reconstructed": recon["upserted"],
+        "symbols_rebuilt": recon["symbols"],
         "portfolio_xirr": portfolio_xirr,
         "message": (
             f"Stored {inserted} new transactions. "
-            f"Updated XIRR for {updated_xirr} holdings."
+            f"Reconstructed {recon['upserted']} holdings from transaction ledger."
         ),
+    }
+
+
+@router.post("/reconstruct")
+def reconstruct_holdings(
+    full: bool = False,
+    db: Session = Depends(get_db),
+):
+    """Rebuild holdings entirely from stored transactions.
+
+    Query params:
+      full=true  → delete holdings that have NO transactions before rebuilding
+                   (i.e. fully transaction-led portfolio, no manually-uploaded rows kept)
+      full=false → only upsert holdings that appear in transactions; leave others intact
+    """
+    portfolio = db.query(Portfolio).filter(Portfolio.is_active == True).first()
+    if not portfolio:
+        raise HTTPException(status_code=404, detail="No active portfolio. Upload a tradebook first.")
+
+    tx_count = db.query(Transaction).filter(Transaction.portfolio_id == portfolio.id).count()
+    if tx_count == 0:
+        raise HTTPException(status_code=400, detail="No transactions stored yet. Upload a tradebook or MF orders CSV first.")
+
+    if full:
+        # Delete holdings that have no matching transactions so the portfolio is 100% transaction-led
+        from sqlalchemy import select
+        tx_symbols = {
+            r[0] for r in db.execute(
+                select(Transaction.symbol).where(Transaction.portfolio_id == portfolio.id).distinct()
+            )
+        }
+        for h in db.query(Holding).filter(Holding.portfolio_id == portfolio.id).all():
+            if h.symbol not in tx_symbols:
+                db.delete(h)
+        db.commit()
+
+    recon = _reconstruct_holdings_from_transactions(db, portfolio)
+
+    return {
+        "message": f"Reconstructed {recon['upserted']} holdings from {tx_count} transactions.",
+        "holdings_rebuilt": recon["upserted"],
+        "symbols": recon["symbols"],
+        "full_rebuild": full,
     }
 
 

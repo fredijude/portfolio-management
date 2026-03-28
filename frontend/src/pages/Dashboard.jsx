@@ -10,6 +10,7 @@ import PerformanceTab from '../components/PerformanceTab';
 import HoldingDetailsPanel from '../components/HoldingDetailsPanel';
 import UploadModal from '../components/UploadModal';
 import RebalanceModal from '../components/RebalanceModal';
+import GoalPlannerModal from '../components/GoalPlannerModal';
 
 import { useSummary, useHoldings, useSectorMomentum, useMultiPeriodReturns, useBenchmark, useInvalidate } from '../hooks/usePortfolio';
 import { useSSE } from '../hooks/useSSE';
@@ -69,6 +70,7 @@ function getAssetClass(h) {
 export default function Dashboard() {
   const [uploadMode, setUploadMode] = useState(null);     // 'fresh' | 'rebalance' | null
   const [showRebalance, setShowRebalance] = useState(false);
+  const [showGoalPlanner, setShowGoalPlanner] = useState(false);
   const [selectedHolding, setSelectedHolding] = useState(null); // holding object | null
 
   // Investment horizon (years) — drives AI analysis
@@ -290,10 +292,17 @@ export default function Dashboard() {
               </button>
             )}
 
-            {/* Spacer + scroll-to-top */}
+            {/* Spacer + Goal Planner + scroll-to-top */}
+            <button
+              onClick={() => setShowGoalPlanner(true)}
+              className="ml-auto text-[11px] text-amber-400 hover:text-amber-300 border border-amber-700/50 hover:border-amber-500 bg-amber-900/20 rounded-lg px-2.5 py-1 transition shrink-0 font-medium"
+              title="Open Goal Planner"
+            >
+              🎯 Goal Planner
+            </button>
             <button
               onClick={() => lensTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-              className="ml-auto text-[11px] text-slate-500 hover:text-emerald-400 border border-slate-700 hover:border-emerald-700/50 rounded-lg px-2.5 py-1 transition shrink-0"
+              className="text-[11px] text-slate-500 hover:text-emerald-400 border border-slate-700 hover:border-emerald-700/50 rounded-lg px-2.5 py-1 transition shrink-0"
               title="Scroll back to Portfolio Lens"
             >
               ↑ Full Lens
@@ -323,6 +332,15 @@ export default function Dashboard() {
               {horizon} yr{horizon !== 1 ? 's' : ''}
             </span>
           </div>
+
+          {/* Goal Planner button */}
+          <button
+            onClick={() => setShowGoalPlanner(true)}
+            className="flex items-center gap-2 bg-amber-900/30 hover:bg-amber-900/50 border border-amber-700/50 hover:border-amber-500 text-amber-400 hover:text-amber-300 rounded-xl px-4 py-3 text-sm font-medium transition shrink-0"
+          >
+            🎯 Goal Planner
+            <span className="text-[10px] text-amber-600 font-normal">Plan your corpus</span>
+          </button>
 
           {/* SSE Progress Bar */}
           {streaming && (
@@ -533,6 +551,14 @@ export default function Dashboard() {
       )}
       {showRebalance && (
         <RebalanceModal onClose={() => setShowRebalance(false)} />
+      )}
+      {showGoalPlanner && (
+        <GoalPlannerModal
+          onClose={() => setShowGoalPlanner(false)}
+          summary={summaryLoading ? null : summary}
+          holdings={holdings ?? []}
+          multiPeriodReturns={multiPeriodReturns}
+        />
       )}
     </div>
   );

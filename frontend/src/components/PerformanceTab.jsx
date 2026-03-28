@@ -4,6 +4,7 @@ import {
   ResponsiveContainer, Cell,
   LineChart, Line, Legend, ReferenceLine,
 } from 'recharts';
+import { useXirrSummary } from '../hooks/usePortfolio';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const GOLD_SYMBOLS = new Set(['GOLDBEES', 'GOLDIETF', 'SGBMAR25', 'SGBJUN24']);
@@ -248,6 +249,9 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
   const [goalYear,        setGoalYear]        = useState(15);   // projection horizon in years
   const [selectedBenchmark, setSelectedBenchmark] = useState(NIFTY_KEY);
 
+  // ── Actual XIRR data from tradebook / MF orders ──────────────────────────
+  const { data: xirrData } = useXirrSummary();
+
   // mprMap: symbol → { returns, w52_high, w52_low, range_position, … }
   const mprMap = useMemo(
     () => Object.fromEntries((multiPeriodReturns || []).map(r => [r.symbol, r])),
@@ -360,12 +364,14 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     const corpusBase = m?.totalCurrent ?? 0;
     if (!corpusBase || corpusBase <= 0) return null;
 
-    // 1Y CAGR estimate from weighted portfolio returns (fall back to all-time P&L %)
-    let cagr = m?.portMprGlobal?.['1y'];
+    // 1Y CAGR: prefer actual portfolio XIRR from tradebook, then market-price 1Y, then all-time P&L
+    const actualXirr = xirrData?.portfolio_xirr ?? null;
+    let cagr = actualXirr ?? m?.portMprGlobal?.['1y'];
     if (cagr == null) {
       const inv = m?.totalInvested ?? 0;
       cagr = inv > 0 ? ((corpusBase - inv) / inv) * 100 : null;
     }
+    const cagrSource = actualXirr != null ? 'actual' : 'estimated';
 
     const hurdleCagr = HURDLE; // 12%
     const portMpr    = m?.portMprGlobal || {};
@@ -418,8 +424,8 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     const onTrack        = cagr != null && cagr >= hurdleCagr;
     const gap            = cagr != null ? (cagr - hurdleCagr).toFixed(1) : null;
 
-    return { rows, cagr, corpusBase, finalPortfolio, finalHurdle, onTrack, gap };
-  }, [m, benchReturns, goalYear]);
+    return { rows, cagr, cagrSource, corpusBase, finalPortfolio, finalHurdle, onTrack, gap };
+  }, [m, benchReturns, goalYear, xirrData]);
 
   // ── Per-holding signal engine ─────────────────────────────────────────────
   const signals = useMemo(() => {
@@ -512,6 +518,118 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
         <MetricCard label="1-Year Return" value={fmtPct(globalReturn1y)}
           sub="Portfolio weighted avg" valueClass={clr(globalReturn1y)} icon="📊" />
       </div>
+
+      {/* ── Actual Returns (XIRR) panel — only when tradebook data is present ── */}
+      {xirrData?.has_any_actual_data && (() => {
+        const px = xirrData;
+        const portXirr    = px.portfolio_xirr;
+        const portSrc     = px.portfolio_xirr_source;
+        const holdingsWithXirr = (px.holdings || []).filter(r => r.xirr != null);
+        const hasHoldings = holdingsWithXirr.length > 0;
+        const srcBadge = (src) => {
+          if (!src) return null;
+          const label = src === 'tradebook' ? 'Tradebook'
+                      : src === 'groww_statement' ? 'MF Statement'
+                      : src === 'computed_weighted' ? 'Weighted avg'
+                      : src;
+          const cls = src === 'tradebook'
+            ? 'bg-blue-900/50 text-blue-300 border-blue-700'
+            : src === 'groww_statement'
+              ? 'bg-amber-900/50 text-amber-300 border-amber-700'
+              : 'bg-slate-700 text-slate-400 border-slate-600';
+          return <span className={`text-[9px] px-1.5 py-0.5 rounded border font-medium ml-1.5 ${cls}`}>{label}</span>;
+        };
+        return (
+          <div className="bg-slate-900 rounded-xl border border-emerald-700/60 p-5 space-y-4">
+            {/* Header */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-emerald-400 font-semibold text-sm flex items-center gap-2">
+                  ✅ Actual Returns — Transaction-based XIRR
+                </h3>
+                <p className="text-slate-500 text-[11px] mt-0.5">
+                  Calculated from your uploaded tradebook / MF orders · more accurate than market-price estimates
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                {portXirr != null && (
+                  <div className={`px-4 py-2 rounded-xl font-semibold text-sm border
+                    ${portXirr >= HURDLE ? 'bg-emerald-900/50 border-emerald-600 text-emerald-300'
+                                         : 'bg-red-900/40 border-red-600 text-red-300'}`}>
+                    <div className="text-[10px] font-normal opacity-70 mb-0.5 flex items-center gap-1">
+                      Portfolio XIRR {srcBadge(portSrc)}
+                    </div>
+                    <div className="text-xl">{portXirr.toFixed(2)}%</div>
+                    <div className="text-[10px] font-normal opacity-70">
+                      {portXirr >= HURDLE ? `✓ +${(portXirr - HURDLE).toFixed(1)}% vs hurdle` : `✗ ${(portXirr - HURDLE).toFixed(1)}% vs hurdle`}
+                    </div>
+                  </div>
+                )}
+                {px.transaction_count > 0 && (
+                  <div className="px-4 py-2 rounded-xl font-semibold text-sm border border-slate-600 bg-slate-800">
+                    <div className="text-[10px] font-normal text-slate-500 mb-0.5">Transactions</div>
+                    <div className="text-xl text-slate-300">{px.transaction_count.toLocaleString('en-IN')}</div>
+                    <div className="text-[10px] font-normal text-slate-500">in tradebook</div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Per-holding XIRR table */}
+            {hasHoldings && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-slate-500 border-b border-slate-700 text-[10px] uppercase tracking-wider">
+                      <th className="text-left py-2 pr-3 font-medium">Symbol</th>
+                      <th className="text-right py-2 px-2 font-medium">XIRR %</th>
+                      <th className="text-right py-2 px-2 font-medium">All-time P&amp;L %</th>
+                      <th className="text-right py-2 px-2 font-medium">Invested</th>
+                      <th className="text-right py-2 px-2 font-medium">Current</th>
+                      <th className="text-right py-2 px-2 font-medium">Tradebook</th>
+                      <th className="text-left py-2 pl-2 font-medium">Source</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-700/40">
+                    {holdingsWithXirr.sort((a, b) => (b.xirr ?? -Infinity) - (a.xirr ?? -Infinity)).map(row => (
+                        <tr key={row.symbol} className="hover:bg-slate-800/60 transition">
+                          <td className="py-2 pr-3">
+                            <div className="font-semibold text-slate-200">{row.symbol}</div>
+                            {row.name && <div className="text-[10px] text-slate-500 truncate max-w-[90px]">{row.name}</div>}
+                          </td>
+                          <td className={`py-2 px-2 text-right font-bold text-sm ${clr(row.xirr)}`}>
+                            {row.xirr != null ? `${row.xirr.toFixed(2)}%` : '—'}
+                          </td>
+                          <td className={`py-2 px-2 text-right ${clr(row.net_change_pct)}`}>
+                            {fmtPct(row.net_change_pct)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-slate-400">
+                            {fmtInr(row.invested_value)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-slate-300">
+                            {fmtInr(row.current_value)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-slate-500">
+                            {row.has_transactions ? '✓' : '—'}
+                          </td>
+                          <td className="py-2 pl-2">{srcBadge(row.xirr_source)}</td>
+                        </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* Upgrade nudge — when portfolio XIRR exists but no per-holding breakdown */}
+            {portXirr != null && !hasHoldings && (
+              <p className="text-slate-500 text-xs italic">
+                Portfolio XIRR extracted from MF statement header. Upload a Zerodha tradebook for per-stock XIRR breakdown.
+              </p>
+            )}
+
+          </div>
+        );
+      })()}
 
       {/* ── Benchmark vs Hurdle ────────────────────────────────────────────── */}
       <div className="bg-slate-800 rounded-xl border border-slate-700 p-4">
@@ -607,12 +725,22 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
                 <h3 className="text-slate-200 font-semibold text-sm">📈 Historic vs Projected Corpus</h3>
                 <p className="text-slate-500 text-[11px] mt-0.5">
                   Corpus today: <span className="text-slate-300">{fmtL(projection.corpusBase)}</span>
-                  {' '}· 1Y CAGR estimate:{' '}
+                  {' '}· CAGR used:{' '}
                   <span className={projection.cagr != null
                     ? projection.cagr >= HURDLE ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'
                     : 'text-slate-400'}>
                     {projection.cagr != null ? `${projection.cagr.toFixed(1)}%` : 'n/a'}
                   </span>
+                  {projection.cagrSource === 'actual' && (
+                    <span className="ml-1.5 text-[9px] px-1.5 py-0.5 rounded border bg-emerald-900/50 text-emerald-300 border-emerald-700 font-medium">
+                      ✅ Actual XIRR
+                    </span>
+                  )}
+                  {projection.cagrSource === 'estimated' && (
+                    <span className="ml-1.5 text-[9px] px-1.5 py-0.5 rounded border bg-slate-700 text-slate-400 border-slate-600 font-medium">
+                      ~ Estimated
+                    </span>
+                  )}
                   {' '}· 12% hurdle · vs{' '}
                   <span style={{ color: benchColor }}>{benchLabel}</span>
                 </p>

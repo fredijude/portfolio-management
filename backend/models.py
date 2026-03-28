@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, ForeignKey, Text, Date
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from database import Base
@@ -12,9 +12,11 @@ class Portfolio(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
     is_active = Column(Boolean, default=True)
+    xirr_actual = Column(Float, nullable=True)   # portfolio-level XIRR from Groww statement (%)
 
     holdings = relationship("Holding", back_populates="portfolio", cascade="all, delete-orphan")
     snapshots = relationship("PortfolioSnapshot", back_populates="portfolio", cascade="all, delete-orphan")
+    transactions = relationship("Transaction", back_populates="portfolio", cascade="all, delete-orphan")
 
 
 class Holding(Base):
@@ -36,6 +38,7 @@ class Holding(Base):
     daily_change = Column(Float, default=0)
     daily_change_pct = Column(Float, default=0)
     portfolio_weight = Column(Float, default=0)
+    xirr = Column(Float, nullable=True)          # actual XIRR from CSV / tradebook (%)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
@@ -78,3 +81,19 @@ class PortfolioSnapshot(Base):
 
     portfolio = relationship("Portfolio", back_populates="snapshots")
 
+class Transaction(Base):
+    """Raw tradebook / MF-order records — used to calculate XIRR."""
+    __tablename__ = "transactions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    portfolio_id = Column(Integer, ForeignKey("portfolios.id"), nullable=False)
+    symbol = Column(String, nullable=False, index=True)
+    trade_date = Column(Date, nullable=False)
+    trade_type = Column(String, nullable=False)   # BUY | SELL
+    quantity = Column(Float, nullable=False)
+    price = Column(Float, nullable=False)
+    amount = Column(Float, nullable=False)         # quantity × price
+    source = Column(String, default="tradebook")   # tradebook | mf_orders
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    portfolio = relationship("Portfolio", back_populates="transactions")

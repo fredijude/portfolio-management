@@ -7,9 +7,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 from database import get_db
-from models import Portfolio, Holding
+from models import Portfolio, Holding, Transaction
 from schemas import SectorAllocation, RebalanceSuggestion, SectorMomentumItem
 from services.rebalance_service import compute_rebalance, compute_sector_allocation, compute_sector_momentum
+from services.csv_parser import _calc_xirr
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
@@ -321,4 +322,100 @@ def get_benchmark():
 
     _benchmark_cache = {"data": data, "ts": now}
     return data
+
+
+@router.get("/xirr-summary")
+def get_xirr_summary(db: Session = Depends(get_db)):
+    """Return per-holding XIRR and portfolio-level XIRR aggregates.
+
+    Data sources:
+      - holdings.xirr      → set when Groww MF statement uploaded (per-fund XIRR)
+                            OR recalculated from tradebook transactions
+      - portfolios.xirr_actual → portfolio-level XIRR from Groww statement header
+
+    Response shape:
+    {
+      "portfolio_xirr":   12.56,          # from Groww statement (or null)
+      "portfolio_xirr_source": "groww_statement",
+      "holdings": [
+        {
+          "symbol":    "AXISELTXSG",
+          "name":      "Axis ELSS Tax ...",
+          "asset_type": "MF",
+          "xirr":      9.01,
+          "xirr_source": "groww_statement",
+          "net_change_pct": 50.42,
+          "invested_value": 84995.76,
+          "current_value":  127851.04,
+          "pnl":            42855.28,
+          "has_transactions": false,
+        },
+        ...
+      ],
+      "has_any_actual_data": true,
+    }
+    """
+    from datetime import date as _date
+    from collections import defaultdict
+
+    portfolio = db.query(Portfolio).filter(Portfolio.is_active == True).first()
+    if not portfolio:
+        raise HTTPException(404, "No active portfolio.")
+
+    holdings = db.query(Holding).filter(Holding.portfolio_id == portfolio.id).all()
+
+    # Count transactions per symbol for the data-source badge
+    txn_counts: dict = defaultdict(int)
+    all_txns = db.query(Transaction).filter(Transaction.portfolio_id == portfolio.id).all()
+    for t in all_txns:
+        txn_counts[t.symbol] += 1
+
+    holding_rows = []
+    for h in holdings:
+        has_txns = txn_counts.get(h.symbol, 0) > 0
+        if h.xirr is not None:
+            xirr_source = "tradebook" if has_txns else "groww_statement"
+        else:
+            xirr_source = None
+
+        holding_rows.append({
+            "symbol":         h.symbol,
+            "name":           h.name,
+            "asset_type":     h.asset_type,
+            "xirr":           round(h.xirr, 2) if h.xirr is not None else None,
+            "xirr_source":    xirr_source,
+            "net_change_pct": round(h.net_change_pct, 2) if h.net_change_pct is not None else None,
+            "invested_value": h.invested_value,
+            "current_value":  h.current_value,
+            "pnl":            h.pnl,
+            "portfolio_weight": h.portfolio_weight,
+            "has_transactions": has_txns,
+        })
+
+    # Weighted portfolio XIRR (only if we have per-holding XIRRs)
+    holdings_with_xirr = [r for r in holding_rows if r["xirr"] is not None]
+    computed_portfolio_xirr = None
+    if holdings_with_xirr:
+        total_cv = sum(r["current_value"] or 0 for r in holdings_with_xirr)
+        if total_cv:
+            computed_portfolio_xirr = round(
+                sum(r["xirr"] * (r["current_value"] or 0) for r in holdings_with_xirr) / total_cv, 2
+            )
+
+    portfolio_xirr = portfolio.xirr_actual
+    portfolio_xirr_source = "groww_statement" if portfolio_xirr is not None else None
+
+    # Fall back to weighted computed XIRR if no statement-level value
+    if portfolio_xirr is None and computed_portfolio_xirr is not None:
+        portfolio_xirr = computed_portfolio_xirr
+        portfolio_xirr_source = "computed_weighted"
+
+    return {
+        "portfolio_xirr":        portfolio_xirr,
+        "portfolio_xirr_source": portfolio_xirr_source,
+        "computed_portfolio_xirr": computed_portfolio_xirr,
+        "holdings":              holding_rows,
+        "has_any_actual_data":   len(holdings_with_xirr) > 0,
+        "transaction_count":     len(all_txns),
+    }
 

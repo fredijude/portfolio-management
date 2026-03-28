@@ -27,6 +27,13 @@ export default function Navbar({ onUpload, onRebalance, onGenerate, generating }
           ↺ Rebalance Upload
         </button>
         <button
+          onClick={() => onUpload('tradebook')}
+          className="bg-blue-800 hover:bg-blue-700 text-blue-200 hover:text-white text-sm px-4 py-1.5 rounded-lg transition border border-blue-700/60 hover:border-blue-500"
+          title="Upload Zerodha Tradebook or Groww MF Orders for actual XIRR calculation"
+        >
+          📊 Upload Tradebook
+        </button>
+        <button
           onClick={onGenerate}
           disabled={generating}
           className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm px-4 py-1.5 rounded-lg transition flex items-center gap-2"

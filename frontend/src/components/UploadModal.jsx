@@ -6,15 +6,23 @@ import toast from 'react-hot-toast';
 export default function UploadModal({ mode, onClose, onSuccess }) {
   const [file, setFile] = useState(null);
   const [name, setName] = useState('My Portfolio');
+  const [replace, setReplace] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef();
 
   const isFresh = mode === 'fresh';
-  const title = isFresh ? 'Upload New Portfolio' : 'Upload Rebalance Data';
+  const isTradebook = mode === 'tradebook';
+
+  const title = isFresh ? 'Upload New Portfolio'
+    : isTradebook ? '📊 Upload Tradebook / MF Orders'
+    : 'Upload Rebalance Data';
+
   const hint = isFresh
     ? 'Replaces the current portfolio. Accepts Tickertape, Kite MF, or Groww CSV exports.'
+    : isTradebook
+    ? 'Zerodha Kite Tradebook or Groww MF Orders CSV. Enables actual XIRR calculation.'
     : 'Updates existing holdings. Accepts Tickertape, Kite MF, or Groww CSV exports.';
 
   const handleDrop = (e) => {
@@ -35,10 +43,19 @@ export default function UploadModal({ mode, onClose, onSuccess }) {
     setLoading(true);
     setError('');
     try {
-      const result = isFresh
-        ? await api.uploadFresh(file, name)
-        : await api.uploadRebalance(file);
-      toast.success(`Loaded ${result.count ?? result.updated ?? '?'} holdings`);
+      let result;
+      if (isFresh) {
+        result = await api.uploadFresh(file, name);
+        toast.success(`Loaded ${result.holdings_count ?? '?'} holdings`);
+      } else if (isTradebook) {
+        result = await api.uploadTradebook(file, replace);
+        toast.success(
+          `Stored ${result.transactions_inserted ?? 0} transactions · XIRR updated for ${result.holdings_xirr_updated ?? 0} holdings`
+        );
+      } else {
+        result = await api.uploadRebalance(file);
+        toast.success(`Updated ${result.holdings_count ?? '?'} holdings`);
+      }
       onSuccess();
       onClose();
     } catch (err) {
@@ -98,10 +115,25 @@ export default function UploadModal({ mode, onClose, onSuccess }) {
             <div className="text-slate-500">
               <Upload size={28} className="mx-auto mb-2" />
               <div className="text-sm">Drop CSV here or <span className="text-emerald-400">browse</span></div>
-              <div className="text-xs mt-1">Tickertape · Kite MF · Groww</div>
+              <div className="text-xs mt-1">
+                {isTradebook ? 'Zerodha Tradebook · Groww MF Orders' : 'Tickertape · Kite MF · Groww'}
+              </div>
             </div>
           )}
         </div>
+
+        {/* Tradebook options */}
+        {isTradebook && (
+          <label className="flex items-center gap-2 text-sm text-slate-300 mb-4 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={replace}
+              onChange={e => setReplace(e.target.checked)}
+              className="accent-amber-500"
+            />
+            Replace existing transactions (re-import from scratch)
+          </label>
+        )}
 
         {/* Error */}
         {error && (
@@ -124,7 +156,7 @@ export default function UploadModal({ mode, onClose, onSuccess }) {
             disabled={loading || !file}
             className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm py-2 rounded-lg transition font-medium"
           >
-            {loading ? 'Uploading…' : isFresh ? 'Upload & Replace' : 'Upload & Merge'}
+            {loading ? 'Uploading…' : isFresh ? 'Upload & Replace' : isTradebook ? 'Import Transactions' : 'Upload & Merge'}
           </button>
         </div>
       </div>

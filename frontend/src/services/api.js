@@ -28,6 +28,15 @@ export const api = {
     form.append('file', file);
     return axios.post(`${BASE}/upload/rebalance`, form).then(r => r.data);
   },
+  uploadTradebook: (file, replace = false) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('replace', replace ? 'true' : 'false');
+    return axios.post(`${BASE}/upload/tradebook`, form).then(r => r.data);
+  },
+
+  // XIRR / actual performance
+  getXirrSummary: () => axios.get(`${BASE}/analytics/xirr-summary`).then(r => r.data),
 
   // AI Suggestions
   generateSuggestions: (horizon = 15) =>

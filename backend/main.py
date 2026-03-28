@@ -34,7 +34,48 @@ def _migrate_ai_suggestions_v2():
         conn.commit()
 
 
+def _migrate_v3():
+    """Idempotent migration: add xirr to holdings; create transactions table."""
+    with engine.connect() as conn:
+        # holdings.xirr
+        existing = {r[1] for r in conn.execute(text("PRAGMA table_info(holdings)"))}
+        if "xirr" not in existing:
+            conn.execute(text("ALTER TABLE holdings ADD COLUMN xirr FLOAT"))
+        conn.commit()
+
+        # transactions table (created by create_all, but guard for older DBs)
+        tables = {r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))}
+        if "transactions" not in tables:
+            conn.execute(text("""
+                CREATE TABLE transactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    portfolio_id INTEGER NOT NULL REFERENCES portfolios(id),
+                    symbol VARCHAR NOT NULL,
+                    trade_date DATE NOT NULL,
+                    trade_type VARCHAR NOT NULL,
+                    quantity FLOAT NOT NULL,
+                    price FLOAT NOT NULL,
+                    amount FLOAT NOT NULL,
+                    source VARCHAR DEFAULT 'tradebook',
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            """))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_transactions_symbol ON transactions(symbol)"))
+        conn.commit()
+
+
+def _migrate_v4():
+    """Idempotent migration: add xirr_actual to portfolios table."""
+    with engine.connect() as conn:
+        existing = {r[1] for r in conn.execute(text("PRAGMA table_info(portfolios)"))}
+        if "xirr_actual" not in existing:
+            conn.execute(text("ALTER TABLE portfolios ADD COLUMN xirr_actual FLOAT"))
+        conn.commit()
+
+
 _migrate_ai_suggestions_v2()
+_migrate_v3()
+_migrate_v4()
 
 app = FastAPI(
     title="Portfolio Dashboard API",

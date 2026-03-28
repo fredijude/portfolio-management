@@ -80,6 +80,15 @@ export function useBenchmark() {
   });
 }
 
+export function useXirrSummary() {
+  return useQuery({
+    queryKey: ['xirrSummary'],
+    queryFn: api.getXirrSummary,
+    retry: 1,
+    staleTime: 300_000,   // 5 min — XIRR only changes when tradebook is uploaded
+  });
+}
+
 export function useInvalidate() {
   const qc = useQueryClient();
   return () => {
@@ -90,6 +99,7 @@ export function useInvalidate() {
     qc.invalidateQueries({ queryKey: ['rebalance'] });
     qc.invalidateQueries({ queryKey: ['snapshots'] });
     qc.invalidateQueries({ queryKey: ['sectorMomentum'] });
+    qc.invalidateQueries({ queryKey: ['xirrSummary'] });
   };
 }
 

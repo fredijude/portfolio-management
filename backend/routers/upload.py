@@ -10,9 +10,10 @@ from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import Portfolio, Holding, PortfolioSnapshot
+from models import Portfolio, Holding, PortfolioSnapshot, Transaction
 from schemas import UploadResponse
-from services.csv_parser import parse_csv
+import services.csv_parser as _csv_parser
+from services.csv_parser import parse_csv, parse_tradebook_csv, _calc_xirr
 
 
 def _safe_float(v):
@@ -239,6 +240,12 @@ async def upload_fresh(
 
     count = _upsert_holdings(db, portfolio, parsed)
     _recompute_all_weights(db, portfolio)
+
+    # If a Groww statement was uploaded, persist the portfolio-level XIRR
+    if _csv_parser._groww_portfolio_xirr is not None:
+        portfolio.xirr_actual = _csv_parser._groww_portfolio_xirr
+        db.commit()
+
     return UploadResponse(
         portfolio_id=portfolio.id,
         holdings_count=count,
@@ -286,12 +293,136 @@ async def upload_rebalance(
 
     count = _upsert_holdings(db, portfolio, parsed)
     _recompute_all_weights(db, portfolio)
+
+    # If a Groww statement was uploaded, persist the portfolio-level XIRR
+    if _csv_parser._groww_portfolio_xirr is not None:
+        portfolio.xirr_actual = _csv_parser._groww_portfolio_xirr
+        db.commit()
+
     return UploadResponse(
         portfolio_id=portfolio.id,
         holdings_count=count,
         message=f"Portfolio updated with {count} holdings (rebalancing mode).",
         mode="rebalance",
     )
+
+
+@router.post("/tradebook")
+async def upload_tradebook(
+    file: UploadFile = File(...),
+    replace: bool = Form(False),
+    db: Session = Depends(get_db),
+):
+    """Upload a Zerodha tradebook or Groww MF orders CSV.
+
+    Parses transactions, stores them in the `transactions` table, then
+    recalculates per-symbol XIRR using all stored transactions + current
+    holding value. Updates `holdings.xirr` and (for Groww statements)
+    `portfolios.xirr_actual`.
+
+    Query params:
+      replace=true  → delete all existing transactions before inserting
+    """
+    portfolio = db.query(Portfolio).filter(Portfolio.is_active == True).first()
+    if not portfolio:
+        raise HTTPException(status_code=404, detail="No active portfolio found. Upload a fresh holdings CSV first.")
+
+    raw = await file.read()
+    content = raw.decode("utf-8", errors="replace")
+    result = parse_tradebook_csv(content)
+
+    if result["error"]:
+        raise HTTPException(status_code=400, detail=f"Parse error: {result['error']}")
+    if not result["transactions"]:
+        raise HTTPException(status_code=400, detail="No transactions found in the file.")
+
+    # Optionally clear existing transactions
+    if replace:
+        db.query(Transaction).filter(Transaction.portfolio_id == portfolio.id).delete()
+        db.flush()
+
+    # Insert new transactions (skip duplicates naively by symbol+date+type+price)
+    existing_keys = {
+        (t.symbol, str(t.trade_date), t.trade_type, t.price)
+        for t in db.query(Transaction).filter(Transaction.portfolio_id == portfolio.id).all()
+    }
+    inserted = 0
+    for txn in result["transactions"]:
+        key = (txn["symbol"], str(txn["trade_date"]), txn["trade_type"], txn["price"])
+        if key in existing_keys:
+            continue
+        db.add(Transaction(
+            portfolio_id=portfolio.id,
+            symbol=txn["symbol"],
+            trade_date=txn["trade_date"],
+            trade_type=txn["trade_type"],
+            quantity=txn["quantity"],
+            price=txn["price"],
+            amount=txn["amount"],
+            source=txn["source"],
+        ))
+        existing_keys.add(key)
+        inserted += 1
+    db.commit()
+
+    # ── Recalculate XIRR for each symbol that has transactions ───────────────
+    all_txns = (
+        db.query(Transaction)
+        .filter(Transaction.portfolio_id == portfolio.id)
+        .order_by(Transaction.trade_date)
+        .all()
+    )
+
+    # Group transactions by symbol
+    from collections import defaultdict
+    by_symbol: dict = defaultdict(list)
+    for t in all_txns:
+        by_symbol[t.symbol].append(t)
+
+    updated_xirr = 0
+    for symbol, txns in by_symbol.items():
+        holding = (
+            db.query(Holding)
+            .filter(Holding.portfolio_id == portfolio.id, Holding.symbol == symbol)
+            .first()
+        )
+        if not holding:
+            continue
+
+        # Build cash flows: buys = negative (outflow), sells = positive (inflow)
+        cash_flows = []
+        for t in txns:
+            sign = -1 if t.trade_type == "BUY" else 1
+            cash_flows.append((t.trade_date, sign * t.amount))
+
+        # Final inflow = current market value of remaining holding
+        if holding.current_value and holding.current_value > 0:
+            from datetime import date as _date
+            cash_flows.append((_date.today(), holding.current_value))
+
+        xirr = _calc_xirr(cash_flows)
+        if xirr is not None:
+            holding.xirr = xirr
+            updated_xirr += 1
+
+    db.commit()
+
+    # ── Portfolio-level XIRR (Groww statement side-channel) ──────────────────
+    portfolio_xirr = _csv_parser._groww_portfolio_xirr
+    if portfolio_xirr is not None:
+        portfolio.xirr_actual = portfolio_xirr
+        db.commit()
+
+    return {
+        "format": result["format"],
+        "transactions_inserted": inserted,
+        "holdings_xirr_updated": updated_xirr,
+        "portfolio_xirr": portfolio_xirr,
+        "message": (
+            f"Stored {inserted} new transactions. "
+            f"Updated XIRR for {updated_xirr} holdings."
+        ),
+    }
 
 
 @router.post("/refresh-live-prices")

@@ -68,7 +68,7 @@ function getAssetClass(h) {
 }
 
 export default function Dashboard() {
-  const [uploadMode, setUploadMode] = useState(null);     // 'fresh' | 'rebalance' | null
+  const [showUpload, setShowUpload] = useState(false);
   const [showRebalance, setShowRebalance] = useState(false);
   const [showGoalPlanner, setShowGoalPlanner] = useState(false);
   const [selectedHolding, setSelectedHolding] = useState(null); // holding object | null
@@ -219,7 +219,7 @@ export default function Dashboard() {
   return (
     <div className="min-h-screen bg-slate-950">
       <Navbar
-        onUpload={setUploadMode}
+        onUpload={() => setShowUpload(true)}
         onRebalance={() => setShowRebalance(true)}
         onGenerate={handleGenerate}
         generating={streaming}
@@ -542,10 +542,9 @@ export default function Dashboard() {
       )}
 
       {/* Modals */}
-      {uploadMode && (
+      {showUpload && (
         <UploadModal
-          mode={uploadMode}
-          onClose={() => setUploadMode(null)}
+          onClose={() => setShowUpload(false)}
           onSuccess={handleUploadSuccess}
         />
       )}

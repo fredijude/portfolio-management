@@ -15,23 +15,11 @@ export default function Navbar({ onUpload, onRebalance, onGenerate, generating }
 
       <div className="flex items-center gap-3">
         <button
-          onClick={() => onUpload('fresh')}
-          className="bg-slate-700 hover:bg-slate-600 text-white text-sm px-4 py-1.5 rounded-lg transition"
+          onClick={onUpload}
+          className="bg-blue-700 hover:bg-blue-600 text-white text-sm px-4 py-1.5 rounded-lg transition border border-blue-600/50 hover:border-blue-400"
+          title="Upload tradebook, MF orders, or holdings CSV"
         >
-          ＋ Fresh Upload
-        </button>
-        <button
-          onClick={() => onUpload('rebalance')}
-          className="bg-slate-700 hover:bg-slate-600 text-white text-sm px-4 py-1.5 rounded-lg transition"
-        >
-          ↺ Rebalance Upload
-        </button>
-        <button
-          onClick={() => onUpload('tradebook')}
-          className="bg-blue-800 hover:bg-blue-700 text-blue-200 hover:text-white text-sm px-4 py-1.5 rounded-lg transition border border-blue-700/60 hover:border-blue-500"
-          title="Upload Zerodha Tradebook or Groww MF Orders for actual XIRR calculation"
-        >
-          📊 Upload Tradebook
+          ＋ Upload
         </button>
         <button
           onClick={onGenerate}

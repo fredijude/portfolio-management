@@ -98,3 +98,31 @@ class Transaction(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     portfolio = relationship("Portfolio", back_populates="transactions")
+
+
+class CorporateAction(Base):
+    """Corporate actions that convert shares of one symbol into another.
+
+    Used to inject synthetic transactions so FIFO / XIRR calculations correctly
+    account for shares received via mergers, demergers, splits, or bonus issues
+    without needing a manual BUY entry in the tradebook.
+
+    Conversion rules applied per source transaction (trade_date < effective_date):
+        converted_qty   = original_qty   × ratio
+        converted_price = original_price / ratio   (total cost is preserved)
+        converted_date  = effective_date            (when conversion actually occurred)
+
+    Examples:
+        IDFC  → IDFCFIRSTB  ratio=1.55  effective_date=2023-10-01  (merger)
+        MOTHERSUMI → SAMIL  ratio=1.00  effective_date=2022-01-31  (demerger / name change)
+    """
+    __tablename__ = "corporate_actions"
+
+    id             = Column(Integer, primary_key=True, index=True)
+    from_symbol    = Column(String, nullable=False, index=True)   # source ticker (pre-action)
+    to_symbol      = Column(String, nullable=False, index=True)   # target ticker (post-action)
+    action_type    = Column(String, nullable=False)               # MERGER | DEMERGER | SPLIT | BONUS
+    ratio          = Column(Float, nullable=False)                # qty multiplier (1 from → ratio to)
+    effective_date = Column(Date, nullable=False)                 # date conversion took effect
+    notes          = Column(String, nullable=True)                # optional human-readable description
+    created_at     = Column(DateTime(timezone=True), server_default=func.now())

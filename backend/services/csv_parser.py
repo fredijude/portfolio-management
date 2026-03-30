@@ -331,10 +331,18 @@ def parse_zerodha_tradebook(content: str) -> List[Dict[str, Any]]:
         if trade_date is None:
             continue
         trade_type_raw = str(row.get("trade_type", "")).strip().upper()
-        trade_type = "BUY" if trade_type_raw in ("BUY", "B") else "SELL"
+        if trade_type_raw in ("BUY", "B"):
+            trade_type = "BUY"
+        elif trade_type_raw in ("BONUS",):
+            trade_type = "BONUS"
+        elif trade_type_raw in ("SPLIT",):
+            trade_type = "SPLIT"
+        else:
+            trade_type = "SELL"
         qty = _to_float(row.get("quantity") or row.get("qty"))
         price = _to_float(row.get("price"))
-        amount = round(qty * price, 2)
+        # Bonus/split shares are issued at ₹0; amount is always 0 for these
+        amount = round(qty * price, 2) if trade_type in ("BUY", "SELL") else 0.0
         transactions.append({
             "symbol": symbol,
             "name": symbol,   # for stocks/ETFs the NSE ticker is the name

@@ -252,6 +252,31 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
   // ── Actual XIRR data from tradebook / MF orders ──────────────────────────
   const { data: xirrData } = useXirrSummary();
 
+  // ── Filter XIRR holdings to match the globally-filtered holdings set ──────
+  // `holdings` is already filtered by asset class / sector from Dashboard.
+  // We mirror that filter onto the XIRR data so the panel is consistent.
+  const filteredSymbols = useMemo(
+    () => new Set((holdings || []).map(h => h.symbol)),
+    [holdings],
+  );
+
+  const filteredXirrHoldings = useMemo(() => {
+    if (!xirrData?.holdings) return [];
+    return xirrData.holdings.filter(r => filteredSymbols.has(r.symbol));
+  }, [xirrData, filteredSymbols]);
+
+  // Weighted portfolio XIRR for the filtered set (value-weighted by current_value)
+  const filteredPortfolioXirr = useMemo(() => {
+    const rows = filteredXirrHoldings.filter(r => r.xirr != null);
+    if (!rows.length) return null;
+    const totalCv = rows.reduce((s, r) => s + (r.current_value || 0), 0);
+    if (!totalCv) return null;
+    return rows.reduce((s, r) => s + r.xirr * (r.current_value || 0), 0) / totalCv;
+  }, [filteredXirrHoldings]);
+
+  // Detect whether a filter is active (so we can show an indicator)
+  const isFiltered = holdings.length < allHoldings.length;
+
   // mprMap: symbol → { returns, w52_high, w52_low, range_position, … }
   const mprMap = useMemo(
     () => Object.fromEntries((multiPeriodReturns || []).map(r => [r.symbol, r])),
@@ -364,8 +389,9 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     const corpusBase = m?.totalCurrent ?? 0;
     if (!corpusBase || corpusBase <= 0) return null;
 
-    // 1Y CAGR: prefer actual portfolio XIRR from tradebook, then market-price 1Y, then all-time P&L
-    const actualXirr = xirrData?.portfolio_xirr ?? null;
+    // 1Y CAGR: prefer filtered XIRR (respects global filter) → market-price 1Y → all-time P&L
+    // filteredPortfolioXirr is the value-weighted XIRR of only the currently visible holdings.
+    const actualXirr = filteredPortfolioXirr ?? xirrData?.portfolio_xirr ?? null;
     let cagr = actualXirr ?? m?.portMprGlobal?.['1y'];
     if (cagr == null) {
       const inv = m?.totalInvested ?? 0;
@@ -425,7 +451,7 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
     const gap            = cagr != null ? (cagr - hurdleCagr).toFixed(1) : null;
 
     return { rows, cagr, cagrSource, corpusBase, finalPortfolio, finalHurdle, onTrack, gap };
-  }, [m, benchReturns, goalYear, xirrData]);
+  }, [m, benchReturns, goalYear, xirrData, filteredPortfolioXirr]);
 
   // ── Per-holding signal engine ─────────────────────────────────────────────
   const signals = useMemo(() => {
@@ -521,11 +547,12 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
 
       {/* ── Actual Returns (XIRR) panel — only when tradebook data is present ── */}
       {xirrData?.has_any_actual_data && (() => {
-        const px = xirrData;
-        const portXirr    = px.portfolio_xirr;
-        const portSrc     = px.portfolio_xirr_source;
-        const holdingsWithXirr = (px.holdings || []).filter(r => r.xirr != null);
+        // Use filtered holdings so the panel reacts to Portfolio Lens filters
+        const displayXirr    = filteredPortfolioXirr ?? xirrData?.portfolio_xirr;
+        const portSrc        = isFiltered ? 'computed_weighted' : xirrData?.portfolio_xirr_source;
+        const holdingsWithXirr = filteredXirrHoldings.filter(r => r.xirr != null);
         const hasHoldings = holdingsWithXirr.length > 0;
+
         const srcBadge = (src) => {
           if (!src) return null;
           const label = src === 'tradebook' ? 'Tradebook'
@@ -539,69 +566,128 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
               : 'bg-slate-700 text-slate-400 border-slate-600';
           return <span className={`text-[9px] px-1.5 py-0.5 rounded border font-medium ml-1.5 ${cls}`}>{label}</span>;
         };
+
+        // Method badge: shows HOW the return was calculated for each holding.
+        // `days` is the Money-Weighted Average Holding Period (WAHP) — the cost-weighted
+        // average age of all BUY lots, so it correctly reflects mixed-vintage positions
+        // (e.g. ₹5k bought 4 years ago + ₹1L last month → WAHP ≈ 30 days, not 4 years).
+        const methodBadge = (method, days) => {
+          if (!method) return null;
+          const isAbsolute = method === 'absolute' || method === 'absolute_fallback';
+          const isFallback = method === 'absolute_fallback';
+          // Show weighted-average days so users understand the basis of the decision
+          const dayStr = days != null
+            ? ` · avg ${days >= 365
+                ? `${(days / 365).toFixed(1)}y`
+                : `${days}d`}`
+            : '';
+          const label  = isAbsolute ? `Abs${dayStr}` : `XIRR${dayStr}`;
+          const tip    = isAbsolute
+            ? `Capital-weighted avg holding: ${days ?? '?'} days (<1yr) — absolute return used` +
+              (isFallback ? ' because XIRR failed to converge' : '')
+            : `Capital-weighted avg holding: ${days ?? '?'} days (≥1yr) — annualised XIRR`;
+          const cls = isAbsolute
+            ? 'bg-amber-900/40 text-amber-300 border-amber-700/60'
+            : 'bg-indigo-900/40 text-indigo-300 border-indigo-700/60';
+          return (
+            <span title={tip} className={`text-[9px] px-1.5 py-0.5 rounded border font-medium cursor-help ${cls}`}>
+              {label}
+            </span>
+          );
+        };
+
         return (
           <div className="bg-slate-900 rounded-xl border border-emerald-700/60 p-5 space-y-4">
             {/* Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-emerald-400 font-semibold text-sm flex items-center gap-2">
-                  ✅ Actual Returns — Transaction-based XIRR
+                  ✅ Actual Returns — Transaction-based
+                  {isFiltered && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full border border-blue-600/60 bg-blue-900/30 text-blue-300 font-medium">
+                      🔍 Filtered · {holdings.length} of {allHoldings.length}
+                    </span>
+                  )}
                 </h3>
                 <p className="text-slate-500 text-[11px] mt-0.5">
-                  Calculated from your uploaded tradebook / MF orders · more accurate than market-price estimates
+                  Calculated from your uploaded tradebook / MF orders ·{' '}
+                  <span className="text-amber-400/80">Amber = Absolute return</span>{' '}
+                  · <span className="text-indigo-400/80">Indigo = XIRR</span>{' '}
+                  · Period shown is capital-weighted avg age of all buy lots
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap shrink-0">
-                {portXirr != null && (
+                {displayXirr != null && (
                   <div className={`px-4 py-2 rounded-xl font-semibold text-sm border
-                    ${portXirr >= HURDLE ? 'bg-emerald-900/50 border-emerald-600 text-emerald-300'
-                                         : 'bg-red-900/40 border-red-600 text-red-300'}`}>
+                    ${displayXirr >= HURDLE ? 'bg-emerald-900/50 border-emerald-600 text-emerald-300'
+                                            : 'bg-red-900/40 border-red-600 text-red-300'}`}>
                     <div className="text-[10px] font-normal opacity-70 mb-0.5 flex items-center gap-1">
-                      Portfolio XIRR {srcBadge(portSrc)}
+                      Portfolio Return {srcBadge(portSrc)}
                     </div>
-                    <div className="text-xl">{portXirr.toFixed(2)}%</div>
+                    <div className="text-xl">{displayXirr.toFixed(2)}%</div>
                     <div className="text-[10px] font-normal opacity-70">
-                      {portXirr >= HURDLE ? `✓ +${(portXirr - HURDLE).toFixed(1)}% vs hurdle` : `✗ ${(portXirr - HURDLE).toFixed(1)}% vs hurdle`}
+                      {displayXirr >= HURDLE
+                        ? `✓ +${(displayXirr - HURDLE).toFixed(1)}% vs hurdle`
+                        : `✗ ${(displayXirr - HURDLE).toFixed(1)}% vs hurdle`}
                     </div>
                   </div>
                 )}
-                {px.transaction_count > 0 && (
+                {xirrData.transaction_count > 0 && (
                   <div className="px-4 py-2 rounded-xl font-semibold text-sm border border-slate-600 bg-slate-800">
                     <div className="text-[10px] font-normal text-slate-500 mb-0.5">Transactions</div>
-                    <div className="text-xl text-slate-300">{px.transaction_count.toLocaleString('en-IN')}</div>
+                    <div className="text-xl text-slate-300">{xirrData.transaction_count.toLocaleString('en-IN')}</div>
                     <div className="text-[10px] font-normal text-slate-500">in tradebook</div>
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Per-holding XIRR table */}
+            {/* Per-holding table */}
             {hasHoldings && (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-slate-500 border-b border-slate-700 text-[10px] uppercase tracking-wider">
                       <th className="text-left py-2 pr-3 font-medium">Symbol</th>
-                      <th className="text-right py-2 px-2 font-medium">XIRR %</th>
-                      <th className="text-right py-2 px-2 font-medium">All-time P&amp;L %</th>
+                      <th className="text-right py-2 px-2 font-medium">Return %</th>
+                      <th className="text-center py-2 px-2 font-medium">Method</th>
+                      <th
+                        className="text-right py-2 px-2 font-medium cursor-help"
+                        title="Open-position return: (current value − total buy cost) / total buy cost. Reflects only the current holding, not realized gains from past sells."
+                      >
+                        Return %
+                      </th>
                       <th className="text-right py-2 px-2 font-medium">Invested</th>
                       <th className="text-right py-2 px-2 font-medium">Current</th>
-                      <th className="text-right py-2 px-2 font-medium">Tradebook</th>
                       <th className="text-left py-2 pl-2 font-medium">Source</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-700/40">
-                    {holdingsWithXirr.sort((a, b) => (b.xirr ?? -Infinity) - (a.xirr ?? -Infinity)).map(row => (
+                    {[...holdingsWithXirr]
+                      .sort((a, b) => (b.xirr ?? -Infinity) - (a.xirr ?? -Infinity))
+                      .map(row => {
+                        // Open-position return from tradebook BUYs; fall back to Holdings CSV P&L
+                        const openReturnPct = row.abs_return_pct ?? row.net_change_pct;
+                        return (
                         <tr key={row.symbol} className="hover:bg-slate-800/60 transition">
                           <td className="py-2 pr-3">
-                            <div className="font-semibold text-slate-200">{row.symbol}</div>
-                            {row.name && <div className="text-[10px] text-slate-500 truncate max-w-[90px]">{row.name}</div>}
+                            <div className="font-semibold text-slate-200 flex items-center gap-1 flex-wrap">
+                              {row.symbol}
+                            </div>
+                            {row.name && (
+                              <div className="text-[10px] text-slate-500 truncate max-w-[90px]">{row.name}</div>
+                            )}
                           </td>
                           <td className={`py-2 px-2 text-right font-bold text-sm ${clr(row.xirr)}`}>
                             {row.xirr != null ? `${row.xirr.toFixed(2)}%` : '—'}
                           </td>
-                          <td className={`py-2 px-2 text-right ${clr(row.net_change_pct)}`}>
-                            {fmtPct(row.net_change_pct)}
+                          <td className="py-2 px-2 text-center">
+                            {methodBadge(row.xirr_method, row.holding_days)}
+                          </td>
+                          <td className={`py-2 px-2 text-right ${clr(openReturnPct)}`}>
+                            <span title="Current open-position return: (current value − total buy cost) / total buy cost">
+                              {fmtPct(openReturnPct)}
+                            </span>
                           </td>
                           <td className="py-2 px-2 text-right text-slate-400">
                             {fmtInr(row.invested_value)}
@@ -609,24 +695,21 @@ export default function PerformanceTab({ holdings = [], allHoldings = [], summar
                           <td className="py-2 px-2 text-right text-slate-300">
                             {fmtInr(row.current_value)}
                           </td>
-                          <td className="py-2 px-2 text-right text-slate-500">
-                            {row.has_transactions ? '✓' : '—'}
-                          </td>
                           <td className="py-2 pl-2">{srcBadge(row.xirr_source)}</td>
                         </tr>
-                    ))}
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
             )}
 
-            {/* Upgrade nudge — when portfolio XIRR exists but no per-holding breakdown */}
-            {portXirr != null && !hasHoldings && (
+            {/* Nudge when only portfolio-level XIRR but no per-holding breakdown */}
+            {displayXirr != null && !hasHoldings && (
               <p className="text-slate-500 text-xs italic">
-                Portfolio XIRR extracted from MF statement header. Upload a Zerodha tradebook for per-stock XIRR breakdown.
+                Portfolio return extracted from MF statement header. Upload a Zerodha tradebook for per-stock breakdown.
               </p>
             )}
-
           </div>
         );
       })()}

@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from sqlalchemy import text
 
 from database import engine, Base
-from routers import upload, holdings, suggestions, portfolio
+from routers import upload, holdings, suggestions, portfolio, corporate_actions
 
 load_dotenv()
 
@@ -82,10 +82,53 @@ def _migrate_v5():
         conn.commit()
 
 
+def _migrate_v6():
+    """Idempotent migration: create corporate_actions table and seed known actions."""
+    import datetime
+    with engine.connect() as conn:
+        tables = {r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))}
+        if "corporate_actions" not in tables:
+            conn.execute(text("""
+                CREATE TABLE corporate_actions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    from_symbol VARCHAR NOT NULL,
+                    to_symbol VARCHAR NOT NULL,
+                    action_type VARCHAR NOT NULL,
+                    ratio FLOAT NOT NULL,
+                    effective_date DATE NOT NULL,
+                    notes VARCHAR,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            """))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_corporate_actions_from_symbol "
+                "ON corporate_actions(from_symbol)"
+            ))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_corporate_actions_to_symbol "
+                "ON corporate_actions(to_symbol)"
+            ))
+            conn.commit()
+
+        # Seed: IDFC Ltd → IDFC First Bank merger (effective 2023-10-01)
+        # 100 IDFC shares → 155 IDFCFIRSTB shares (ratio = 1.55)
+        existing_seed = conn.execute(
+            text("SELECT id FROM corporate_actions WHERE from_symbol='IDFC' AND to_symbol='IDFCFIRSTB'")
+        ).fetchone()
+        if not existing_seed:
+            conn.execute(text("""
+                INSERT INTO corporate_actions (from_symbol, to_symbol, action_type, ratio, effective_date, notes)
+                VALUES ('IDFC', 'IDFCFIRSTB', 'MERGER', 1.55, '2023-10-01',
+                        'IDFC Ltd merged into IDFC First Bank. 100 IDFC → 155 IDFCFIRSTB shares.')
+            """))
+            conn.commit()
+
+
 _migrate_ai_suggestions_v2()
 _migrate_v3()
 _migrate_v4()
 _migrate_v5()
+_migrate_v6()
 
 app = FastAPI(
     title="Portfolio Dashboard API",
@@ -107,6 +150,7 @@ app.include_router(upload.router)
 app.include_router(holdings.router)
 app.include_router(suggestions.router)
 app.include_router(portfolio.router)
+app.include_router(corporate_actions.router)
 
 
 @app.get("/", tags=["root"])

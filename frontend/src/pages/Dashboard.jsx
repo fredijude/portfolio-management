@@ -76,7 +76,7 @@ export default function Dashboard() {
   // Investment horizon (years) — drives AI analysis
   const [horizon, setHorizon] = useState(15);
 
-  // Dashboard-level tab: 'daily-desk' | 'portfolio'
+  // Dashboard-level tab: 'daily-desk' | 'portfolio' | 'performance'
   const [activeTab, setActiveTab] = useState('daily-desk');
 
   // Global asset class + sector filters — affect BOTH tabs and all charts
@@ -223,6 +223,8 @@ export default function Dashboard() {
         onRebalance={() => setShowRebalance(true)}
         onGenerate={handleGenerate}
         generating={streaming}
+        hasHoldings={(holdings?.length ?? 0) > 0}
+        hasTradebook={(holdings ?? []).some(h => h.xirr != null)}
       />
 
       {/* ── Sticky Portfolio Lens bar — slides in when the main lens scrolls out ── */}
@@ -451,8 +453,8 @@ export default function Dashboard() {
         {/* ── Main Tab Navigation ─────────────────────────────────────────── */}
         <div className="flex items-center gap-0.5 border-b border-slate-700">
           {[
-            ['daily-desk',  '📋 Daily Desk'],
-            ['portfolio',   '📊 Portfolio'],
+            ['daily-desk',  '📡 Daily Desk'],
+            ['portfolio',   '⬡ Portfolio'],
             ['performance', '📈 Performance'],
           ].map(([key, label]) => (
             <button
@@ -469,11 +471,12 @@ export default function Dashboard() {
           ))}
         </div>
 
-        {/* ── Tab: Daily Desk ─────────────────────────────────────────────── */}
+        {/* ── Tab: Daily Desk ──────────────────────────────────────────── */}
         {activeTab === 'daily-desk' && (
           <div>
             <h2 className="text-white font-medium mb-3">
-              Daily Desk — Buy / Sell Decisions
+              Daily Desk
+              <span className="ml-2 text-slate-500 text-xs font-normal">Buy / Sell / Hold recommendations</span>
               {holdingsLoading && <span className="text-slate-500 text-sm font-normal ml-2">Loading…</span>}
             </h2>
             <DailyDeskTab
@@ -490,11 +493,11 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* ── Tab: Portfolio (Sector Chart + filtered holdings table) ──────── */}
+        {/* ── Tab: Portfolio ───────────────────────────────────────────── */}
         {activeTab === 'portfolio' && (
           <div>
             <h2 className="text-white font-medium mb-3">
-              Holdings
+              Portfolio
               {(globalAssetFilter !== 'ALL' || globalSectorFilter !== 'ALL') && (
                 <span className="ml-2 text-xs text-emerald-400 font-normal">
                   › {globalAssetFilter !== 'ALL' ? globalAssetFilter : 'All'}
@@ -520,7 +523,7 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* ── Tab: Performance ──────────────────────────────────────────────── */}
+        {/* ── Tab: Performance ─────────────────────────────────────────────── */}
         {activeTab === 'performance' && (
           <PerformanceTab
             holdings={globallyFilteredHoldings}

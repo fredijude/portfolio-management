@@ -26,6 +26,7 @@ def get_summary(db: Session = Depends(get_db)):
     total_current = sum(h.current_value for h in holdings)
     total_pnl = total_current - total_invested
     last_updated = max((h.updated_at or h.created_at for h in holdings), default=portfolio.created_at)
+    has_tradebook = any(h.xirr is not None for h in holdings)
 
     return PortfolioSummaryOut(
         id=portfolio.id,
@@ -36,6 +37,7 @@ def get_summary(db: Session = Depends(get_db)):
         total_pnl_pct=round(total_pnl / total_invested * 100 if total_invested else 0, 2),
         holding_count=len(holdings),
         last_updated=last_updated,
+        has_tradebook=has_tradebook,
     )
 
 

@@ -36,6 +36,8 @@ export const api = {
   },
   reconstructFromTransactions: (full = false) =>
     axios.post(`${BASE}/upload/reconstruct?full=${full}`).then(r => r.data),
+  clearTradebookData: () =>
+    axios.post(`${BASE}/upload/clear-transactions`).then(r => r.data),
 
   // XIRR / actual performance
   getXirrSummary: () => axios.get(`${BASE}/analytics/xirr-summary`).then(r => r.data),
@@ -46,5 +48,8 @@ export const api = {
 
   // SSE URL (not axios — use native EventSource)
   streamSuggestionsUrl: (horizon = 15) => `${BASE}/suggestions/stream/generate?horizon=${horizon}`,
+
+  // SSE URL for upload progress (not axios — use native EventSource)
+  uploadProgressUrl: (jobId) => `${BASE}/upload/progress/${jobId}`,
 };
 

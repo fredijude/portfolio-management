@@ -1,7 +1,10 @@
-import { useState, useRef } from 'react';
-import { Upload, X, FileText, AlertCircle, BookOpen, Database } from 'lucide-react';
+import { useState, useRef, useEffect } from 'react';
+import { Upload, X, FileText, AlertCircle, ChevronRight, ShieldCheck, BarChart2 } from 'lucide-react';
 import { api } from '../services/api';
 import toast from 'react-hot-toast';
+
+/** Generate a short random job ID */
+const makeJobId = () => Math.random().toString(36).slice(2, 10);
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 const dedup = (existing, incoming) => {
@@ -73,14 +76,19 @@ export default function UploadModal({ onClose, onSuccess }) {
 
   const [tbFiles, setTbFiles] = useState([]);
   const [hFiles,  setHFiles]  = useState([]);
-  const [replace, setReplace] = useState(false);
+  const [tbMode,  setTbMode]  = useState('fresh');   // 'fresh' | 'append' | 'clear'
   const [portfolioName, setPortfolioName] = useState('My Portfolio');
   const [loading, setLoading] = useState(false);
-  const [progress, setProgress] = useState('');   // per-file status message
+  const [progress, setProgress] = useState('');        // per-file status message
+  const [jobProgress, setJobProgress] = useState(null); // {pct, message} from SSE
   const [error, setError] = useState('');
 
-  const tbRef = useRef();
-  const hRef  = useRef();
+  const tbRef  = useRef();
+  const hRef   = useRef();
+  const sseRef = useRef(null); // holds the active EventSource
+
+  // Clean up SSE on unmount
+  useEffect(() => () => sseRef.current?.close(), []);
 
   const clearError = () => setError('');
 
@@ -94,21 +102,48 @@ export default function UploadModal({ onClose, onSuccess }) {
   const removeHFile = (i) =>
     setHFiles(prev => prev.filter((_, idx) => idx !== i));
 
+  // ── Helper: open an SSE progress stream for a job_id ──────────────────────
+  const openProgressStream = (jobId) => {
+    sseRef.current?.close();
+    const es = new EventSource(api.uploadProgressUrl(jobId));
+    es.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        setJobProgress({ pct: data.pct, message: data.message });
+        if (data.done) { es.close(); sseRef.current = null; }
+      } catch (_) { /* ignore malformed events */ }
+    };
+    es.onerror = () => { es.close(); sseRef.current = null; };
+    sseRef.current = es;
+  };
+
   // ── Tradebook submit — sequential loop ─────────────────────────────────────
   const handleTradebook = async () => {
     if (!tbFiles.length) { setError('Please select at least one CSV file.'); return; }
-    setLoading(true); clearError();
+    setLoading(true); setJobProgress(null); clearError();
     let totalTx = 0, totalHoldings = 0, failed = [];
     try {
       for (let i = 0; i < tbFiles.length; i++) {
         const f = tbFiles[i];
         setProgress(`Uploading ${i + 1} / ${tbFiles.length}: ${f.name}…`);
+        setJobProgress(null);
+
+        // Generate a unique job_id per file and open SSE stream BEFORE posting
+        const jobId = makeJobId();
+        openProgressStream(jobId);
+
         try {
-          // replace=true only on the first file when the flag is set
-          const r = await api.uploadTradebook(f, replace && i === 0);
+          // Fresh mode: first file wipes existing transactions; Append: never replace
+          const form = new FormData();
+          form.append('file', f);
+          form.append('replace', tbMode === 'fresh' && i === 0 ? 'true' : 'false');
+          form.append('job_id', jobId);
+          const r = await fetch('/upload/tradebook', { method: 'POST', body: form })
+            .then(res => { if (!res.ok) throw new Error(res.statusText); return res.json(); });
           totalTx       += r.transactions_inserted ?? 0;
           totalHoldings  = r.holdings_reconstructed ?? totalHoldings;
         } catch (err) {
+          sseRef.current?.close(); sseRef.current = null;
           failed.push(f.name);
         }
       }
@@ -120,20 +155,47 @@ export default function UploadModal({ onClose, onSuccess }) {
         toast.success(`${totalTx} transactions imported · ${totalHoldings} holdings rebuilt`);
         onSuccess(); onClose();
       }
-    } finally { setLoading(false); setProgress(''); }
+    } finally {
+      setLoading(false);
+      setProgress('');
+      setJobProgress(null);
+      sseRef.current?.close();
+      sseRef.current = null;
+    }
+  };
+
+  // ── Clear all transactions + holdings ───────────────────────────────────────
+  const handleClearAll = async () => {
+    setLoading(true); clearError();
+    try {
+      const r = await api.clearTradebookData();
+      toast.success(`Cleared ${r.transactions_deleted} transactions & ${r.holdings_deleted} holdings`);
+      onSuccess(); onClose();
+    } catch (err) {
+      const msg = err?.response?.data?.detail || err.message || 'Clear failed';
+      setError(msg); toast.error(msg);
+    } finally { setLoading(false); }
   };
 
   // ── Rebuild from stored transactions (no file needed) ───────────────────────
   const handleRebuild = async () => {
-    setLoading(true); clearError();
+    setLoading(true); setJobProgress(null); clearError();
+    const jobId = makeJobId();
+    openProgressStream(jobId);
     try {
-      const r = await api.reconstructFromTransactions(false);
+      const r = await fetch(`/upload/reconstruct?full=false&job_id=${jobId}`, { method: 'POST' })
+        .then(res => { if (!res.ok) throw new Error(res.statusText); return res.json(); });
       toast.success(`Rebuilt ${r.holdings_rebuilt ?? 0} holdings from stored transactions`);
       onSuccess(); onClose();
     } catch (err) {
-      const msg = err?.response?.data?.detail || err.message || 'Rebuild failed';
+      const msg = err.message || 'Rebuild failed';
       setError(msg); toast.error(msg);
-    } finally { setLoading(false); }
+    } finally {
+      setLoading(false);
+      setJobProgress(null);
+      sseRef.current?.close();
+      sseRef.current = null;
+    }
   };
 
   // ── Holdings CSV submit — sequential loop ───────────────────────────────────
@@ -169,11 +231,6 @@ export default function UploadModal({ onClose, onSuccess }) {
     } finally { setLoading(false); setProgress(''); }
   };
 
-  const TABS = [
-    { id: 'tradebook', label: '📊 Tradebooks', icon: BookOpen },
-    { id: 'holdings',  label: '📁 Holdings CSV', icon: Database },
-  ];
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-lg mx-4 shadow-2xl overflow-hidden">
@@ -181,95 +238,51 @@ export default function UploadModal({ onClose, onSuccess }) {
         {/* ── Header ── */}
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-slate-700">
           <div>
-            <h2 className="text-white font-semibold text-lg leading-tight">Upload Data</h2>
-            <p className="text-slate-500 text-xs mt-0.5">Tradebooks reconstruct your full portfolio automatically</p>
+            <h2 className="text-white font-semibold text-lg leading-tight">Import Portfolio Data</h2>
+            <p className="text-slate-500 text-xs mt-0.5">Start with your current holdings, then add trade history for returns</p>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-white transition">
             <X size={20} />
           </button>
         </div>
 
+        {/* ── Step indicator ── */}
+        <div className="px-6 py-3 bg-slate-900/60 border-b border-slate-700/50 flex items-center justify-center gap-3 text-[11px]">
+          <span className={`flex items-center gap-1.5 font-medium ${tab === 'holdings' ? 'text-emerald-400' : 'text-slate-500'}`}>
+            <ShieldCheck size={11} />
+            Step 1 · Current Holdings
+          </span>
+          <ChevronRight size={10} className="text-slate-600" />
+          <span className={`flex items-center gap-1.5 font-medium ${tab === 'tradebook' ? 'text-blue-400' : 'text-slate-500'}`}>
+            <BarChart2 size={11} />
+            Step 2 · Trade History
+          </span>
+        </div>
+
         {/* ── Tab bar ── */}
         <div className="flex border-b border-slate-700">
-          {TABS.map(t => (
+          {[
+            { id: 'holdings',  step: '① ', label: 'Current Holdings', active: 'emerald' },
+            { id: 'tradebook', step: '② ', label: 'Trade History',     active: 'blue' },
+          ].map(t => (
             <button
               key={t.id}
               onClick={() => { setTab(t.id); clearError(); }}
-              className={`flex-1 py-3 text-sm font-medium transition border-b-2 -mb-px
+              className={`flex-1 py-2.5 px-3 text-sm font-medium transition border-b-2 -mb-px text-left
                 ${tab === t.id
-                  ? 'text-blue-400 border-blue-500 bg-blue-950/30'
+                  ? t.active === 'emerald'
+                    ? 'text-emerald-400 border-emerald-500 bg-emerald-950/20'
+                    : 'text-blue-400 border-blue-500 bg-blue-950/20'
                   : 'text-slate-400 border-transparent hover:text-slate-200'}`}
             >
-              {t.label}
+              <span className="text-xs opacity-60">{t.step}</span>{t.label}
             </button>
           ))}
         </div>
 
         <div className="px-6 py-5 space-y-4">
 
-          {/* ══ TRADEBOOK TAB ══════════════════════════════════════════════════ */}
-          {tab === 'tradebook' && (<>
-            <p className="text-slate-400 text-xs leading-relaxed">
-              Drop your <span className="text-slate-200">Zerodha Kite Tradebook</span> or{' '}
-              <span className="text-slate-200">Groww MF Orders</span> CSV — the format is detected automatically.
-              Holdings, quantities, average costs and XIRR are all reconstructed from the transaction ledger.
-            </p>
-
-            <DropZone
-              files={tbFiles}
-              onAddFiles={f => { addTbFiles(f); clearError(); }}
-              onRemoveFile={removeTbFile}
-              hint="Zerodha Tradebook · Groww MF Orders — select multiple"
-              inputRef={tbRef}
-            />
-
-            <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={replace}
-                onChange={e => setReplace(e.target.checked)}
-                className="accent-amber-500"
-              />
-              Replace existing transactions (re-import from scratch)
-            </label>
-
-            {progress && (
-              <div className="text-xs text-blue-400 bg-blue-900/20 rounded-lg px-3 py-2">{progress}</div>
-            )}
-
-            {error && (
-              <div className="flex items-start gap-2 text-red-400 text-xs bg-red-900/20 rounded-lg px-3 py-2">
-                <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <button
-              onClick={handleTradebook}
-              disabled={loading || !tbFiles.length}
-              className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm py-2.5 rounded-xl transition font-medium"
-            >
-              {loading
-                ? progress || 'Importing…'
-                : `↑ Import ${tbFiles.length > 1 ? `${tbFiles.length} Files` : 'Transactions'} & Rebuild Holdings`}
-            </button>
-
-            <div className="relative flex items-center gap-3">
-              <div className="flex-1 h-px bg-slate-700" />
-              <span className="text-slate-600 text-xs">or, no file needed</span>
-              <div className="flex-1 h-px bg-slate-700" />
-            </div>
-
-            <button
-              onClick={handleRebuild}
-              disabled={loading}
-              className="w-full bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-slate-200 text-sm py-2.5 rounded-xl transition"
-            >
-              {loading ? 'Rebuilding…' : '🔄 Rebuild Holdings from Stored Transactions'}
-            </button>
-          </>)}
-
-          {/* ══ HOLDINGS CSV TAB ═══════════════════════════════════════════════ */}
+          {/* ══ HOLDINGS TAB — Step 1 ══════════════════════════════════════════ */}
           {tab === 'holdings' && (<>
             {/* Fresh / Rebalance sub-toggle */}
             <div className="flex bg-slate-900 rounded-xl p-1 gap-1">
@@ -282,7 +295,7 @@ export default function UploadModal({ onClose, onSuccess }) {
                   onClick={() => { setHoldingsMode(m.id); clearError(); }}
                   className={`flex-1 rounded-lg py-2 px-3 text-left transition
                     ${holdingsMode === m.id
-                      ? 'bg-slate-700 text-white'
+                      ? 'bg-emerald-900/50 text-emerald-200 ring-1 ring-emerald-700/50'
                       : 'text-slate-500 hover:text-slate-300'}`}
                 >
                   <div className="text-xs font-medium">{m.label}</div>
@@ -302,11 +315,12 @@ export default function UploadModal({ onClose, onSuccess }) {
               </div>
             )}
 
-            <p className="text-slate-500 text-xs">
-              {holdingsMode === 'fresh'
-                ? 'Accepts Tickertape, Kite MF, or Groww CSV exports. Replaces current portfolio.'
-                : 'Merges new positions into the existing portfolio. Accepts Tickertape, Kite MF, or Groww CSV exports.'}
-            </p>
+            <div className="text-xs text-slate-500 bg-emerald-950/20 border border-emerald-900/30 rounded-lg px-3 py-2.5 space-y-1">
+              <p className="text-emerald-400 font-medium text-[11px]">⬡ Sets your current quantities, average cost &amp; prices</p>
+              <p>{holdingsMode === 'fresh'
+                ? 'Upload a CSV from Tickertape, Kite MF, or Groww. This replaces your current portfolio — do this first before importing trade history.'
+                : 'Merges new positions into your existing portfolio. Accepts Tickertape, Kite MF, or Groww CSV exports.'}</p>
+            </div>
 
             <DropZone
               files={hFiles}
@@ -330,14 +344,139 @@ export default function UploadModal({ onClose, onSuccess }) {
             <button
               onClick={handleHoldings}
               disabled={loading || !hFiles.length}
-              className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm py-2.5 rounded-xl transition font-medium"
+              className="w-full bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-sm py-2.5 rounded-xl transition font-medium"
             >
               {loading
                 ? progress || 'Uploading…'
                 : holdingsMode === 'fresh'
-                  ? `↑ Upload & Replace Portfolio${hFiles.length > 1 ? ` (${hFiles.length} files)` : ''}`
-                  : `↑ Upload & Merge Holdings${hFiles.length > 1 ? ` (${hFiles.length} files)` : ''}`}
+                  ? `↑ Upload Holdings — Replace Portfolio${hFiles.length > 1 ? ` (${hFiles.length} files)` : ''}`
+                  : `↑ Upload Holdings — Merge${hFiles.length > 1 ? ` (${hFiles.length} files)` : ''}`}
             </button>
+
+            <p className="text-[10px] text-slate-600 text-center">Upload your current holdings first, then go to Step ② to add trade history for returns &amp; XIRR</p>
+          </>)}
+
+          {/* ══ TRADEBOOK TAB — Step 2 ══════════════════════════════════════════ */}
+          {tab === 'tradebook' && (<>
+
+            {/* Fresh / Append / Clear sub-toggle */}
+            <div className="flex bg-slate-900 rounded-xl p-1 gap-1">
+              {[
+                { id: 'fresh',  label: '✦ Fresh Import',   sub: 'Replaces all transactions' },
+                { id: 'append', label: '➕ Append',          sub: 'Merges into existing' },
+                { id: 'clear',  label: '🗑 Clear All',       sub: 'Wipes everything' },
+              ].map(m => (
+                <button
+                  key={m.id}
+                  onClick={() => { setTbMode(m.id); clearError(); }}
+                  className={`flex-1 rounded-lg py-2 px-3 text-left transition
+                    ${tbMode === m.id
+                      ? m.id === 'clear'
+                        ? 'bg-red-900/60 text-red-300'
+                        : 'bg-slate-700 text-white'
+                      : 'text-slate-500 hover:text-slate-300'}`}
+                >
+                  <div className="text-xs font-medium">{m.label}</div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">{m.sub}</div>
+                </button>
+              ))}
+            </div>
+
+            {/* Mode description info box */}
+            <div className="text-xs text-slate-500 bg-blue-950/20 border border-blue-900/30 rounded-lg px-3 py-2.5 space-y-1">
+              <p className="text-blue-400 font-medium text-[11px]">◈ Used to calculate returns, XIRR &amp; P&amp;L history</p>
+              <p>{tbMode === 'fresh'
+                ? 'Replaces your existing trade history. Your holdings quantities and costs stay unchanged — only returns are recalculated.'
+                : tbMode === 'append'
+                  ? 'Adds new trades to your existing history. Duplicates are skipped automatically.'
+                  : 'Permanently deletes all transactions and holdings. Use this to start completely fresh.'}</p>
+            </div>
+
+            {/* Drop zone — hidden in clear mode */}
+            {tbMode !== 'clear' && (
+              <DropZone
+                files={tbFiles}
+                onAddFiles={f => { addTbFiles(f); clearError(); }}
+                onRemoveFile={removeTbFile}
+                hint="Zerodha Tradebook · Groww MF Orders — select multiple"
+                inputRef={tbRef}
+              />
+            )}
+
+            {/* Clear-mode warning banner */}
+            {tbMode === 'clear' && (
+              <div className="flex items-start gap-2 text-amber-400 text-xs bg-amber-900/20 border border-amber-800/40 rounded-lg px-3 py-2.5">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span>This will permanently delete <strong>all transactions and holdings</strong> for the active portfolio. This cannot be undone.</span>
+              </div>
+            )}
+
+            {/* Per-file text progress */}
+            {progress && !jobProgress && (
+              <div className="text-xs text-blue-400 bg-blue-900/20 rounded-lg px-3 py-2">{progress}</div>
+            )}
+
+            {/* SSE progress bar — shown while reconstruction is running */}
+            {jobProgress && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-slate-400 truncate">{jobProgress.message}</span>
+                  <span className="text-blue-400 font-medium ml-2 shrink-0">{jobProgress.pct}%</span>
+                </div>
+                <div className="w-full bg-slate-700 rounded-full h-2 overflow-hidden">
+                  <div
+                    className="h-2 rounded-full bg-gradient-to-r from-blue-600 to-blue-400 transition-all duration-300 ease-out"
+                    style={{ width: `${jobProgress.pct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {error && (
+              <div className="flex items-start gap-2 text-red-400 text-xs bg-red-900/20 rounded-lg px-3 py-2">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {/* Primary action button */}
+            {tbMode === 'clear' ? (
+              <button
+                onClick={handleClearAll}
+                disabled={loading}
+                className="w-full bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white text-sm py-2.5 rounded-xl transition font-medium"
+              >
+                {loading ? 'Clearing…' : '🗑 Clear All Transactions & Holdings'}
+              </button>
+            ) : (
+              <button
+                onClick={handleTradebook}
+                disabled={loading || !tbFiles.length}
+                className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm py-2.5 rounded-xl transition font-medium"
+              >
+                {loading
+                  ? progress || 'Importing…'
+                  : tbMode === 'fresh'
+                    ? `↑ Import & Replace${tbFiles.length > 1 ? ` (${tbFiles.length} files)` : ''}`
+                    : `↑ Append${tbFiles.length > 1 ? ` (${tbFiles.length} files)` : ' Transactions'} & Rebuild`}
+              </button>
+            )}
+
+            {tbMode !== 'clear' && (<>
+              <div className="relative flex items-center gap-3">
+                <div className="flex-1 h-px bg-slate-700" />
+                <span className="text-slate-600 text-xs">or, no file needed</span>
+                <div className="flex-1 h-px bg-slate-700" />
+              </div>
+
+              <button
+                onClick={handleRebuild}
+                disabled={loading}
+                className="w-full bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-slate-200 text-sm py-2.5 rounded-xl transition"
+              >
+                {loading ? 'Rebuilding…' : '🔄 Recompute Returns from Stored Transactions'}
+              </button>
+            </>)}
           </>)}
 
         </div>

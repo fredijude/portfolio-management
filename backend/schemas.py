@@ -51,6 +51,7 @@ class PortfolioSummaryOut(BaseModel):
     total_pnl_pct: float
     holding_count: int
     last_updated: Optional[datetime]
+    has_tradebook: bool = False   # True when ≥1 holding has XIRR from tradebook
 
     model_config = {"from_attributes": True}
 

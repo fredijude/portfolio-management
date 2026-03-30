@@ -85,7 +85,7 @@ export function useXirrSummary() {
     queryKey: ['xirrSummary'],
     queryFn: api.getXirrSummary,
     retry: 1,
-    staleTime: 300_000,   // 5 min — XIRR only changes when tradebook is uploaded
+    staleTime: 0,   // always fresh — XIRR invalidated by useInvalidate after every upload
   });
 }
 

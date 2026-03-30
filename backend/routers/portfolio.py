@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 from database import get_db
-from models import Portfolio, Holding, Transaction
+from models import Portfolio, Holding, Transaction, CorporateAction
 from schemas import SectorAllocation, RebalanceSuggestion, SectorMomentumItem
 from services.rebalance_service import compute_rebalance, compute_sector_allocation, compute_sector_momentum
 from services.csv_parser import _calc_xirr
@@ -342,8 +342,11 @@ def get_xirr_summary(db: Session = Depends(get_db)):
           "symbol":    "AXISELTXSG",
           "name":      "Axis ELSS Tax ...",
           "asset_type": "MF",
+          "sector":     "Technology",
           "xirr":      9.01,
           "xirr_source": "groww_statement",
+          "xirr_method": "xirr",          # "absolute" | "xirr" | "absolute_fallback" | null
+          "holding_days": 542,            # days since first BUY
           "net_change_pct": 50.42,
           "invested_value": 84995.76,
           "current_value":  127851.04,
@@ -364,30 +367,172 @@ def get_xirr_summary(db: Session = Depends(get_db)):
 
     holdings = db.query(Holding).filter(Holding.portfolio_id == portfolio.id).all()
 
-    # Count transactions per symbol for the data-source badge
-    txn_counts: dict = defaultdict(int)
+    # Load all transactions; build per-symbol WAHP (money-weighted average holding period)
+    # This mirrors the logic in upload.py _compute_performance_from_transactions so that
+    # holding_days and xirr_method in this API response are always consistent with the
+    # stored holding.xirr value.
+    #
+    # WAHP = Σ(buy_cost_i × days_since_buy_i) / Σ(buy_cost_i)
+    # Using the date of the *first* buy is wrong when later top-ups dominate in value.
     all_txns = db.query(Transaction).filter(Transaction.portfolio_id == portfolio.id).all()
+    today = _date.today()
+
+    txn_counts: dict = defaultdict(int)
+    # Group raw transactions per symbol for FIFO processing
+    sym_txns: dict = defaultdict(list)
+
+    from datetime import datetime as _dt
+
     for t in all_txns:
         txn_counts[t.symbol] += 1
+        sym_txns[t.symbol].append(t)
+
+    # ── Corporate-action conversion (DB-driven, date-aware) ──────────────────
+    # For each configured corporate action, inject synthetic transactions into the
+    # target symbol's ledger so FIFO correctly accounts for shares received via
+    # mergers, splits, or bonus issues without a BUY entry in the tradebook.
+    #
+    # Rules per source transaction:
+    #   • Only convert if trade_date < effective_date  (pre-action buys only)
+    #   • converted_qty   = original_qty   × ratio
+    #   • converted_price = original_price / ratio     (total cost is preserved)
+    #   • converted_date  = effective_date             (when the conversion occurred)
+    from types import SimpleNamespace as _NS
+    corp_actions = db.query(CorporateAction).all()
+    for _ca in corp_actions:
+        _src, _tgt, _ratio = _ca.from_symbol, _ca.to_symbol, _ca.ratio
+        _eff_date = _ca.effective_date
+        if _src not in sym_txns:
+            continue
+        _converted = []
+        for _t in sym_txns[_src]:
+            if _t.trade_type not in ("BUY", "SELL"):
+                continue
+            if _t.trade_date >= _eff_date:
+                continue
+            _converted.append(_NS(
+                trade_date=_eff_date,
+                trade_type=_t.trade_type,
+                price=round(_t.price / _ratio, 6),
+                quantity=round(_t.quantity * _ratio, 6),
+            ))
+        if _converted:
+            sym_txns[_tgt].extend(_converted)
+            print(
+                f"[CORP_ACTION] {_ca.action_type} {_src}→{_tgt} "
+                f"(ratio={_ratio}, effective={_eff_date}): "
+                f"injected {len(_converted)} synthetic txn(s)"
+            )
+
+    # ── Per-symbol FIFO open-position calculation ─────────────────────────────
+    # Match SELLs against earliest BUY lots (FIFO).  Whatever remains is the
+    # current open position.  WAHP and abs_return_pct are computed on open lots
+    # only, matching the logic in upload.py _compute_performance_from_transactions.
+    sym_open_cost: dict = {}   # symbol → open-position buy cost (FIFO)
+    sym_holding_days: dict = {}
+    sym_xirr_method: dict = {}
+
+    for sym, txns in sym_txns.items():
+        # Deduplicate in-memory before FIFO — guard against stale DB duplicates
+        # (tradebook uploaded twice before the dedup key included quantity).
+        seen_tk: set = set()
+        deduped: list = []
+        for t in txns:
+            tk = (str(t.trade_date), t.trade_type, t.price, t.quantity)
+            if tk not in seen_tk:
+                seen_tk.add(tk)
+                deduped.append(t)
+        txns = deduped
+
+        buy_txns  = sorted([t for t in txns if t.trade_type == "BUY"],  key=lambda x: x.trade_date)
+        sell_txns = sorted([t for t in txns if t.trade_type == "SELL"], key=lambda x: x.trade_date)
+
+        if not buy_txns:
+            continue
+
+        # FIFO lot matching
+        open_lots = [[t.trade_date, t.price, t.quantity] for t in buy_txns]
+        for sell in sell_txns:
+            remaining = sell.quantity
+            for lot in open_lots:
+                if remaining <= 0:
+                    break
+                consumed = min(lot[2], remaining)
+                lot[2] -= consumed
+                remaining -= consumed
+        open_lots = [lot for lot in open_lots if lot[2] > 1e-6]
+
+        if not open_lots:
+            continue
+
+        open_buy_cost = sum(qty * price for _, price, qty in open_lots)
+        if open_buy_cost <= 0:
+            continue
+
+        open_lot_qty = sum(qty for _, _, qty in open_lots)
+
+        # Post-FIFO missing-sell guard: if open-lot qty still greatly exceeds
+        # actual holdings, SELL records are missing from the tradebook.
+        # Mark symbol so the holding loop can fall back to invested_value.
+        h_obj = next((h for h in holdings if h.symbol == sym), None)
+        hold_qty = (h_obj.quantity or 0.0) if h_obj else 0.0
+        if open_lot_qty > hold_qty * 1.05 and hold_qty > 0:
+            # Signal fallback — no open_cost stored; xirr_method forced to absolute
+            sym_xirr_method[sym] = "absolute_fallback_iv"
+            continue
+
+        # WAHP on open lots only
+        wahp_num = sum((qty * price) * (today - date).days for date, price, qty in open_lots)
+        holding_days = int(wahp_num / open_buy_cost)
+
+        sym_open_cost[sym]    = open_buy_cost
+        sym_holding_days[sym] = holding_days
+        sym_xirr_method[sym]  = "absolute" if holding_days < 365 else "xirr"
 
     holding_rows = []
     for h in holdings:
         has_txns = txn_counts.get(h.symbol, 0) > 0
+
+        # Determine XIRR source badge
         if h.xirr is not None:
             xirr_source = "tradebook" if has_txns else "groww_statement"
         else:
             xirr_source = None
 
+        # WAHP-based holding_days and xirr_method from FIFO open-position calculation
+        holding_days  = sym_holding_days.get(h.symbol)
+        raw_method    = sym_xirr_method.get(h.symbol)
+        cv            = h.current_value or 0.0
+        open_buy_cost = sym_open_cost.get(h.symbol)
+
+        # Post-FIFO guard: if open lots >> holdings, SELLs are missing.
+        # Fall back to invested_value (broker avg cost × qty) and force "absolute".
+        if raw_method == "absolute_fallback_iv":
+            iv = h.invested_value or 0.0
+            abs_return_pct = round((cv - iv) / iv * 100, 2) if iv > 0 else None
+            xirr_method    = "absolute"
+            holding_days   = None   # WAHP not meaningful when using fallback cost
+        elif has_txns and open_buy_cost and open_buy_cost > 0:
+            abs_return_pct = round((cv - open_buy_cost) / open_buy_cost * 100, 2)
+            xirr_method    = raw_method
+        else:
+            abs_return_pct = None
+            xirr_method    = raw_method
+
         holding_rows.append({
-            "symbol":         h.symbol,
-            "name":           h.name,
-            "asset_type":     h.asset_type,
-            "xirr":           round(h.xirr, 2) if h.xirr is not None else None,
-            "xirr_source":    xirr_source,
-            "net_change_pct": round(h.net_change_pct, 2) if h.net_change_pct is not None else None,
-            "invested_value": h.invested_value,
-            "current_value":  h.current_value,
-            "pnl":            h.pnl,
+            "symbol":           h.symbol,
+            "name":             h.name,
+            "asset_type":       h.asset_type,
+            "sector":           h.sector,
+            "xirr":             round(h.xirr, 2) if h.xirr is not None else None,
+            "xirr_source":      xirr_source,
+            "xirr_method":      xirr_method,
+            "holding_days":     holding_days,
+            "net_change_pct":   round(h.net_change_pct, 2) if h.net_change_pct is not None else None,
+            "abs_return_pct":   abs_return_pct,   # open-position return (BUYs only)
+            "invested_value":   h.invested_value,
+            "current_value":    h.current_value,
+            "pnl":              h.pnl,
             "portfolio_weight": h.portfolio_weight,
             "has_transactions": has_txns,
         })

@@ -44,4 +44,4 @@ yarn-error.log*
 coverage/
 .pytest_cache/
 .mypy_cache/
-
+tradebooks/

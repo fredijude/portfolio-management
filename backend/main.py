@@ -124,11 +124,32 @@ def _migrate_v6():
             conn.commit()
 
 
+def _migrate_v7():
+    """Idempotent migration: add sector_tailwind, macro_sensitivity, tax_note to ai_suggestions."""
+    new_columns = [
+        ("sector_tailwind",   "TEXT"),
+        ("macro_sensitivity", "TEXT"),
+        ("tax_note",          "TEXT"),
+    ]
+    with engine.connect() as conn:
+        existing = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(ai_suggestions)"))
+        }
+        for col_name, col_type in new_columns:
+            if col_name not in existing:
+                conn.execute(
+                    text(f"ALTER TABLE ai_suggestions ADD COLUMN {col_name} {col_type}")
+                )
+        conn.commit()
+
+
 _migrate_ai_suggestions_v2()
 _migrate_v3()
 _migrate_v4()
 _migrate_v5()
 _migrate_v6()
+_migrate_v7()
 
 app = FastAPI(
     title="Portfolio Dashboard API",

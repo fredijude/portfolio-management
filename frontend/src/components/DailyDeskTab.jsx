@@ -177,20 +177,30 @@ function RangeBar({ low, high, position }) {
 }
 
 // ── Qty suggestion helper ────────────────────────────────────────────────────
+// Uses AI action as the primary source of truth for direction.
+// HOLD → no trade. REBALANCE → direction from weight delta. BUY/SELL → use directly.
 function calcSuggestion(holding, sugg, totalValue) {
   if (!sugg || !holding.ltp || !totalValue) return null;
+  const action = sugg.action ?? 'HOLD';
+  if (action === 'HOLD') return null;                    // AI says hold — no trade shown
+
   const targetWt  = sugg.target_weight ?? holding.portfolio_weight ?? 0;
   const currentWt = holding.portfolio_weight ?? 0;
   const delta     = (targetWt - currentWt) / 100;
+
+  // For REBALANCE, infer direction from the weight delta; otherwise trust the AI action
+  const tradeType = action === 'REBALANCE' ? (delta >= 0 ? 'BUY' : 'SELL') : action;
   const amount    = Math.abs(delta * totalValue);
-  if (holding.asset_type === 'MF') return { type: delta >= 0 ? 'BUY' : 'SELL', amount, qty: null };
-  return { type: delta >= 0 ? 'BUY' : 'SELL', qty: Math.round(amount / holding.ltp), amount };
+  if (amount < 100) return null;                         // negligible delta — skip
+
+  if (holding.asset_type === 'MF') return { type: tradeType, amount, qty: null };
+  return { type: tradeType, qty: Math.max(1, Math.round(amount / holding.ltp)), amount };
 }
 
 // ── Expanded detail row ──────────────────────────────────────────────────────
 function ExpandedDetail({ h, colCount, onOpenAIPanel, benchmarkReturns }) {
   const [aiTab, setAiTab] = useState('Overview');
-  const AI_TABS = ['Overview', 'Fundamentals', 'Technical', 'Risk', 'SWOT', 'Strategy'];
+  const AI_TABS = ['Overview', 'Fundamentals', 'Technical', 'Risk', 'SWOT', 'Strategy', 'India Macro'];
   const sig = h.signalData;
   const mpr = h.returns ?? {};
   const bm  = benchmarkReturns?.returns ?? benchmarkReturns ?? {};
@@ -299,12 +309,38 @@ function ExpandedDetail({ h, colCount, onOpenAIPanel, benchmarkReturns }) {
                   ))}
                 </div>
                 <div className="text-xs text-slate-300 leading-relaxed">
-                  {aiTab === 'Overview'     && <p>{h.sugg.reasoning || <span className="text-slate-500 italic">No reasoning available.</span>}</p>}
+                  {aiTab === 'Overview' && (
+                    <div className="space-y-2">
+                      <p>{h.sugg.reasoning || <span className="text-slate-500 italic">No reasoning available.</span>}</p>
+                      {h.sugg.tax_note && h.sugg.tax_note !== 'N/A — HOLD' && (
+                        <div className="p-2 bg-violet-900/20 border border-violet-700/40 rounded-lg">
+                          <p className="text-violet-300 font-semibold text-xs mb-1">🧾 Tax Note</p>
+                          <p>{h.sugg.tax_note}</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {aiTab === 'Fundamentals' && <p>{h.sugg.fundamental_analysis || <span className="text-slate-500 italic">Run AI analysis for fundamentals.</span>}</p>}
                   {aiTab === 'Technical'    && <p>{h.sugg.technical_outlook || <span className="text-slate-500 italic">Run AI analysis for technical outlook.</span>}</p>}
                   {aiTab === 'Risk'         && <p>{h.sugg.risk_assessment || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>}
                   {aiTab === 'SWOT'         && <p className="text-slate-500 italic">SWOT available in the full deep-dive panel.</p>}
                   {aiTab === 'Strategy'     && <p className="text-slate-500 italic">Strategy available in the full deep-dive panel.</p>}
+                  {aiTab === 'India Macro' && (
+                    <div className="space-y-2">
+                      <div className="p-2 bg-sky-900/20 border border-sky-700/40 rounded-lg">
+                        <p className="text-sky-300 font-semibold text-xs mb-1">🌱 Sector Tailwind</p>
+                        <p>{h.sugg.sector_tailwind || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>
+                      </div>
+                      <div className="p-2 bg-amber-900/20 border border-amber-700/40 rounded-lg">
+                        <p className="text-amber-300 font-semibold text-xs mb-1">🏦 Macro Sensitivity</p>
+                        <p>{h.sugg.macro_sensitivity || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>
+                      </div>
+                      <div className="p-2 bg-violet-900/20 border border-violet-700/40 rounded-lg">
+                        <p className="text-violet-300 font-semibold text-xs mb-1">🧾 Tax Note</p>
+                        <p>{h.sugg.tax_note || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </>
             ) : (

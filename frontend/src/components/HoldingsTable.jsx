@@ -25,7 +25,7 @@ const normSector = (s) => {
 };
 
 
-const TABS = ['Overview', 'Fundamentals', 'Technical', 'Risk', 'SWOT', 'Strategy'];
+const TABS = ['Overview', 'Fundamentals', 'Technical', 'Risk', 'SWOT', 'Strategy', 'India Macro'];
 
 // ── Sortable column definitions ────────────────────────────────────────────
 const OVERVIEW_COLS = [
@@ -402,7 +402,17 @@ function AIResearchPane({ suggestion, holding, horizon }) {
         ))}
       </div>
       <div className="text-xs text-slate-300 leading-relaxed">
-        {tab === 'Overview'     && <p>{suggestion.reasoning || <span className="text-slate-500 italic">No reasoning available.</span>}</p>}
+        {tab === 'Overview' && (
+          <div className="space-y-2">
+            <p>{suggestion.reasoning || <span className="text-slate-500 italic">No reasoning available.</span>}</p>
+            {suggestion.tax_note && suggestion.tax_note !== 'N/A — HOLD' && (
+              <div className="p-2.5 bg-violet-900/20 border border-violet-700/40 rounded-lg">
+                <p className="text-violet-300 font-semibold text-xs mb-1">🧾 Tax Note</p>
+                <p className="text-slate-300">{suggestion.tax_note}</p>
+              </div>
+            )}
+          </div>
+        )}
         {tab === 'Fundamentals' && (
           <div className="space-y-2">
             {suggestion.fundamental_analysis
@@ -420,6 +430,22 @@ function AIResearchPane({ suggestion, holding, horizon }) {
         {tab === 'Risk'     && <p>{suggestion.risk_assessment || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>}
         {tab === 'SWOT'     && <SwotGrid raw={suggestion.swot} />}
         {tab === 'Strategy' && <StrategyPanel suggestion={suggestion} holding={holding} horizon={horizon} />}
+        {tab === 'India Macro' && (
+          <div className="space-y-2">
+            <div className="p-2.5 bg-sky-900/20 border border-sky-700/40 rounded-lg">
+              <p className="text-sky-300 font-semibold text-xs mb-1">🌱 Sector Tailwind</p>
+              <p>{suggestion.sector_tailwind || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>
+            </div>
+            <div className="p-2.5 bg-amber-900/20 border border-amber-700/40 rounded-lg">
+              <p className="text-amber-300 font-semibold text-xs mb-1">🏦 Macro Sensitivity</p>
+              <p>{suggestion.macro_sensitivity || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>
+            </div>
+            <div className="p-2.5 bg-violet-900/20 border border-violet-700/40 rounded-lg">
+              <p className="text-violet-300 font-semibold text-xs mb-1">🧾 Tax Note</p>
+              <p>{suggestion.tax_note || <span className="text-slate-500 italic">Run AI analysis to populate.</span>}</p>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

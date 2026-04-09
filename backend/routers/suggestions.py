@@ -149,6 +149,9 @@ async def stream_generate(horizon: int = Query(15, ge=1, le=50)):
                     "technical_outlook":    result.get("technical_outlook"),
                     "risk_assessment":      result.get("risk_assessment"),
                     "swot":                 result.get("swot"),
+                    "sector_tailwind":      result.get("sector_tailwind"),
+                    "macro_sensitivity":    result.get("macro_sensitivity"),
+                    "tax_note":             result.get("tax_note"),
                 }
                 yield _sse(payload)
                 await asyncio.sleep(0.1)

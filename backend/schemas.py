@@ -13,6 +13,9 @@ class AISuggestionOut(BaseModel):
     technical_outlook: Optional[str] = None
     risk_assessment: Optional[str] = None
     swot: Optional[str] = None   # JSON string parsed by the frontend
+    sector_tailwind: Optional[str] = None
+    macro_sensitivity: Optional[str] = None
+    tax_note: Optional[str] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}

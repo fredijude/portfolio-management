@@ -63,6 +63,10 @@ class AISuggestion(Base):
     technical_outlook = Column(Text, nullable=True)
     risk_assessment = Column(Text, nullable=True)
     swot = Column(Text, nullable=True)         # JSON string: {S, W, O, T}
+    # Extended fields (added in v3 — prompt v2)
+    sector_tailwind  = Column(Text, nullable=True)
+    macro_sensitivity = Column(Text, nullable=True)
+    tax_note         = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     holding = relationship("Holding", back_populates="suggestions")

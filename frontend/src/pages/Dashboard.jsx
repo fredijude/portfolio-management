@@ -8,6 +8,7 @@ import HoldingsTable from '../components/HoldingsTable';
 import DailyDeskTab from '../components/DailyDeskTab';
 import PerformanceTab from '../components/PerformanceTab';
 import HoldingDetailsPanel from '../components/HoldingDetailsPanel';
+import AIResearchPanel from '../components/AIResearchPanel';
 import UploadModal from '../components/UploadModal';
 import RebalanceModal from '../components/RebalanceModal';
 import GoalPlannerModal from '../components/GoalPlannerModal';
@@ -118,8 +119,11 @@ export default function Dashboard() {
 
   const { streaming, progress, streamedSuggestions, start: startSSE } = useSSE(onSSEDone);
 
-  // No-op kept for DailyDeskTab compatibility (it accepts onOpenAIPanel)
-  const handleOpenAIPanel = useCallback(() => {}, []);
+  // AI Research Panel — opened from DailyDeskTab "Full Deep Dive" button
+  const [aiPanelHolding, setAiPanelHolding] = useState(null);
+  const handleOpenAIPanel = useCallback((enrichedHolding) => {
+    setAiPanelHolding(enrichedHolding ?? null);
+  }, []);
 
   const handleGenerate = () => {
     if (!holdings?.length) {
@@ -535,6 +539,16 @@ export default function Dashboard() {
         )}
 
       </main>
+
+      {/* AI Research Panel — triggered from Daily Desk "Full Deep Dive" */}
+      {aiPanelHolding && (
+        <AIResearchPanel
+          holding={aiPanelHolding}
+          suggestion={aiPanelHolding.sugg ?? null}
+          horizon={horizon}
+          onClose={() => setAiPanelHolding(null)}
+        />
+      )}
 
       {/* Holding Details Side Panel */}
       {selectedHolding && (
